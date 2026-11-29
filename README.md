@@ -68,8 +68,10 @@ Frontend:
 
 ```bash
 uv sync          # установить зависимости в .venv
-uv run pytest    # все тесты ядра одной командой
+uv run pytest    # все тесты одной командой: ядро, API, хранилище, миграции
 ```
+
+Тесты API поднимают приложение на временной SQLite-базе, созданной миграциями.
 
 Проверки перед PR (CONTRIBUTING.md): `uv run ruff check`, `uv run basedpyright`, `uv run pytest`.
 
@@ -116,3 +118,33 @@ uv run pytest    # все тесты ядра одной командой
 
 Сценарии, критерии приёмки и жизненный цикл Job описаны в [docs/requirements.md](docs/requirements.md).
 Правила совместной работы — в [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Запуск сервиса
+
+Прототип работает без Docker: хранилище — SQLite, очередь — в процессе приложения (Redis и ARQ подключим позже).
+Аутентификации пока нет — все задания принадлежат одному пользователю.
+
+```bash
+uv sync                                              # зависимости
+uv run alembic upgrade head                          # создать или обновить схему базы миграциями
+uv run uvicorn app.main:app --app-dir src --reload   # API на http://127.0.0.1:8000
+```
+
+По умолчанию база — файл `jobs.db` в корне репозитория. Другой адрес задаёт переменная `DATABASE_URL`, например
+`DATABASE_URL=sqlite+aiosqlite:///./data/dev.db`; она нужна и `alembic`, и приложению. Число автоматических
+попыток выполнения задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3).
+
+Документация API — http://127.0.0.1:8000/docs (Swagger UI), контракт — `docs/api/openapi.yaml`.
+Пример:
+
+```bash
+# создать задание: повтор с тем же ключом и тем же телом вернёт то же задание (200)
+curl -s -X POST http://127.0.0.1:8000/api/tasks   -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-1'   -d '{"name": "pause", "type": "asleep", "params": {"seconds": 3}}'
+
+curl -s http://127.0.0.1:8000/api/tasks/<id>           # статус и результат
+curl -s http://127.0.0.1:8000/api/tasks                # список, новые первыми
+curl -s -X POST http://127.0.0.1:8000/api/tasks/<id>/cancel
+```
+
+Новая миграция после изменения моделей в `src/app/infrastructure/db.py`:
+`uv run alembic revision --autogenerate -m "что изменилось"`.

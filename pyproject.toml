@@ -7,8 +7,11 @@ requires-python = ">=3.14"
 dependencies = [
     "aiosqlite>=0.20",
     "alembic>=1.14",
+    "fastapi>=0.115",
+    "httpx>=0.28",
     "pydantic>=2.11",
     "sqlalchemy[asyncio]>=2.0.36",
+    "uvicorn>=0.32",
 ]
 
 [dependency-groups]
