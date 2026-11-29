@@ -1,0 +1,24 @@
+import os
+from dataclasses import dataclass, field
+from uuid import UUID
+
+DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./jobs.db"
+# Аутентификации пока нет: все задания принадлежат этому пользователю.
+DEFAULT_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
+
+
+def _database_url() -> str:
+    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+
+def _max_attempts() -> int:
+    return int(os.environ.get("JOB_MAX_ATTEMPTS", "3"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Настройки из переменных окружения: DATABASE_URL, JOB_MAX_ATTEMPTS."""
+
+    database_url: str = field(default_factory=_database_url)
+    max_attempts: int = field(default_factory=_max_attempts)
+    default_user_id: UUID = DEFAULT_USER_ID

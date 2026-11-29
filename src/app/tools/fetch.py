@@ -11,6 +11,7 @@ from pydantic import (
     RootModel,
     field_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from app.domain.tool import HttpAdapter, HttpAdapterError, Tool, ToolContext
 
@@ -29,7 +30,7 @@ class FetchParams(BaseModel):
     @classmethod
     def _unique(cls, urls: list[HttpUrl]) -> list[HttpUrl]:
         if len({str(u) for u in urls}) != len(urls):
-            raise ValueError("адреса не должны повторяться")
+            raise PydanticCustomError("not_unique", "адреса не должны повторяться")
         return urls
 
 

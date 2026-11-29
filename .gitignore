@@ -9,6 +9,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Локальная база SQLite
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
 # Системное
 .DS_Store
 .env
