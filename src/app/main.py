@@ -3,9 +3,16 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.api.errors import (
+    REQUEST_ID_HEADER,
+    register_error_handlers,
+    unavailable_response,
+)
 from app.api.routes import router
 from app.dispatcher import Dispatcher
 from app.domain.tool import HttpAdapter
@@ -20,8 +27,6 @@ from app.tools.asleep import AsleepTool
 from app.tools.fetch import FetchTool
 
 logger = logging.getLogger(__name__)
-
-REQUEST_ID_HEADER = "X-Request-ID"
 
 
 def default_registry() -> Registry:
@@ -102,6 +107,13 @@ def create_app(
         redoc_url=None,
     )
     app.add_middleware(RequestIdMiddleware)
+    register_error_handlers(app)
+
+    @app.exception_handler(OperationalError)
+    async def _db_unavailable(request: Request, exc: OperationalError) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        logger.exception("База данных недоступна")
+        return unavailable_response(request)
+
     app.include_router(router)
     return app
 

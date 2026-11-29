@@ -1,11 +1,12 @@
 import asyncio
 import time
 from collections.abc import Callable, Iterator
-from typing import Any, ClassVar, override
+from typing import Any, ClassVar, cast, override
 from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -110,6 +111,16 @@ ASLEEP: dict[str, object] = {
     "type": "asleep",
     "params": {"seconds": 1},
 }
+
+
+def app_state(client: TestClient) -> Any:  # pyright: ignore[reportExplicitAny]
+    return cast(FastAPI, client.app).state
+
+
+def error_of(response_json: dict[str, object]) -> dict[str, object]:
+    error = response_json["error"]
+    assert isinstance(error, dict)
+    return error  # pyright: ignore[reportUnknownVariableType]
 
 
 def insert_job(database_url: str, job: Job) -> None:

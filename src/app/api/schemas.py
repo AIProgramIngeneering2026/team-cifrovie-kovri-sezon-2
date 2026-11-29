@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, JsonValue
@@ -62,3 +63,22 @@ class TaskPage(BaseModel):
             limit=limit,
             offset=offset,
         )
+
+
+class FieldError(BaseModel):
+    field: str
+    location: Literal["body", "query", "path", "header"]
+    code: str
+    message: str
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+    details: dict[str, JsonValue]
+
+
+class Error(BaseModel):
+    """Единый формат ошибки для всех ответов 4xx и 5xx."""
+
+    error: ErrorBody
