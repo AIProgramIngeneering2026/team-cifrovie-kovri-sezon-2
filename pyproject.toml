@@ -5,7 +5,10 @@ description = "Сервис асинхронного выполнения зад
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
     "pydantic>=2.11",
+    "sqlalchemy[asyncio]>=2.0.36",
 ]
 
 [dependency-groups]
