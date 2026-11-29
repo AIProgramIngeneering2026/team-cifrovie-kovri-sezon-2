@@ -59,8 +59,10 @@ info:
     | 409 | `invalid_transition` | Действие недопустимо в текущем статусе задания (cancel, retry) |
     | 409 | `task_active` | Удаление задания в статусе `created` или `running` |
     | 409 | `idempotency_key_used` | Ключ идемпотентности принадлежит удалённому заданию |
+    | 422 | `idempotency_key_mismatch` | Ключ идемпотентности уже использован с другим телом запроса |
     | 409 | `schedule_invalid_state` | Действие недопустимо в текущем статусе расписания |
     | 422 | `validation_error` | Тело, параметры пути или запроса, заголовки не прошли проверку |
+    | 405 | `method_not_allowed` | Метод не поддерживается для этого адреса |
     | 500 | `internal_error` | Непредвиденная ошибка сервера; подробности только в логах |
     | 503 | `service_unavailable` | Недоступна PostgreSQL или Redis |
 
@@ -343,8 +345,10 @@ paths:
         обязателен. Ключ уникален в пределах пользователя:
 
         - ключ новый — создаётся задание, ответ `201`;
-        - у пользователя уже есть задание с этим ключом — новое не создаётся, ответ `200` с существующим
-          заданием в его текущем состоянии. Тело повторного запроса не сравнивается с первым;
+        - у пользователя уже есть задание с этим ключом и тем же телом — новое не создаётся, ответ `200`
+          с существующим заданием в его текущем состоянии;
+        - у пользователя уже есть задание с этим ключом, но тело запроса другое (`name`, `type` или `params`
+          после проверки по схеме) — ответ `422` с кодом `idempotency_key_mismatch`, новое задание не создаётся;
         - задание с этим ключом удалено — ответ `409` с кодом `idempotency_key_used`, новое задание
           не создаётся; нужен новый ключ ([ADR-0003](../adr/0003-job-deletion.md)).
 
@@ -453,7 +457,8 @@ paths:
         '422':
           description: |
             Запрос не прошёл проверку: нет заголовка `Idempotency-Key`, неизвестный `type`, параметры
-            не подходят под схему типа. Каждое нарушение — отдельный элемент `details.fields`.
+            не подходят под схему типа — код `validation_error`, каждое нарушение — отдельный элемент
+            `details.fields`. Ключ уже использован с другим телом — код `idempotency_key_mismatch`.
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -486,6 +491,14 @@ paths:
                             location: body
                             code: unknown_type
                             message: 'Неизвестный тип операции: resize_image'
+                key_mismatch:
+                  summary: Тот же ключ с другим телом запроса
+                  value:
+                    error:
+                      code: idempotency_key_mismatch
+                      message: Ключ уже использован для задания с другим телом запроса, передайте новый ключ
+                      details:
+                        idempotency_key: 2b9d6c1e-create-pause
                 missing_key:
                   summary: Нет ключа идемпотентности
                   value:
@@ -1235,7 +1248,7 @@ components:
                 - `invalid_transition` — `task_id`, `status`, `action`;
                 - `task_active` — `task_id`, `status`;
                 - `schedule_invalid_state` — `schedule_id`, `status`, `action`;
-                - `idempotency_key_used` — `idempotency_key`;
+                - `idempotency_key_used`, `idempotency_key_mismatch` — `idempotency_key`;
                 - `not_found` — идентификатор запрошенного ресурса;
                 - остальные — пустой объект.
               properties:
@@ -1256,8 +1269,10 @@ components:
         - invalid_transition
         - task_active
         - idempotency_key_used
+        - idempotency_key_mismatch
         - schedule_invalid_state
         - validation_error
+        - method_not_allowed
         - internal_error
         - service_unavailable
 

@@ -2,7 +2,11 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import cache
+from pathlib import Path
+from typing import Any, cast
 
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
@@ -27,6 +31,15 @@ from app.tools.asleep import AsleepTool
 from app.tools.fetch import FetchTool
 
 logger = logging.getLogger(__name__)
+
+CONTRACT_PATH = Path(__file__).resolve().parents[2] / "docs" / "api" / "openapi.yaml"
+
+
+@cache
+def load_contract() -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]
+    """Контракт API — docs/api/openapi.yaml; его же показывает /docs."""
+    with CONTRACT_PATH.open(encoding="utf-8") as f:
+        return cast(dict[str, Any], yaml.safe_load(f))  # pyright: ignore[reportExplicitAny]
 
 
 def default_registry() -> Registry:
@@ -106,6 +119,8 @@ def create_app(
         lifespan=lifespan,
         redoc_url=None,
     )
+    # /docs и /openapi.json показывают контракт из репозитория, а не схему, выведенную из кода.
+    app.openapi = load_contract  # pyright: ignore[reportAttributeAccessIssue]
     app.add_middleware(RequestIdMiddleware)
     register_error_handlers(app)
 

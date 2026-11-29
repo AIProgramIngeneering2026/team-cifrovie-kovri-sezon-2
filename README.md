@@ -71,7 +71,8 @@ uv sync          # установить зависимости в .venv
 uv run pytest    # все тесты одной командой: ядро, API, хранилище, миграции
 ```
 
-Тесты API поднимают приложение на временной SQLite-базе, созданной миграциями.
+Тесты API поднимают приложение на временной SQLite-базе, созданной миграциями, и сверяют каждый ответ
+с контрактом `docs/api/openapi.yaml`.
 
 Проверки перед PR (CONTRIBUTING.md): `uv run ruff check`, `uv run basedpyright`, `uv run pytest`.
 
@@ -134,7 +135,7 @@ uv run uvicorn app.main:app --app-dir src --reload   # API на http://127.0.0.1
 `DATABASE_URL=sqlite+aiosqlite:///./data/dev.db`; она нужна и `alembic`, и приложению. Число автоматических
 попыток выполнения задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3).
 
-Документация API — http://127.0.0.1:8000/docs (Swagger UI), контракт — `docs/api/openapi.yaml`.
+Документация API — http://127.0.0.1:8000/docs: Swagger UI показывает контракт из `docs/api/openapi.yaml`.
 Пример:
 
 ```bash

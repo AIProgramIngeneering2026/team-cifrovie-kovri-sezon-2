@@ -1,8 +1,6 @@
 import time
 from uuid import UUID
 
-from fastapi.testclient import TestClient
-
 from app.domain.job import Job
 from app.registry import Registry
 from tests.api.conftest import (
@@ -14,10 +12,11 @@ from tests.api.conftest import (
     insert_job,
     wait_status,
 )
+from tests.contract import ContractClient
 
 
 def test_s1_1_create_returns_201_with_id_status_and_time(
-    client: TestClient,
+    client: ContractClient,
 ) -> None:
     response = create(client, ASLEEP)
 
@@ -43,7 +42,7 @@ def test_s1_2_normal_path_create_get_status_and_result(
 
 
 def test_s1_3_same_key_same_body_returns_existing_without_new_job(
-    client: TestClient, tool: ScriptedAsleep
+    client: ContractClient, tool: ScriptedAsleep
 ) -> None:
     first = create(client, ASLEEP, key="double-click")
     second = create(client, ASLEEP, key="double-click")
@@ -57,7 +56,7 @@ def test_s1_3_same_key_same_body_returns_existing_without_new_job(
 
 
 def test_s2_1_list_returns_only_own_tasks_newest_first(
-    client: TestClient, database_url: str
+    client: ContractClient, database_url: str
 ) -> None:
     insert_job(database_url, foreign_job())
     ids = [create(client, ASLEEP).json()["id"] for _ in range(3)]
@@ -68,7 +67,7 @@ def test_s2_1_list_returns_only_own_tasks_newest_first(
     assert page["total"] == 3
 
 
-def test_s2_4_pagination_with_total(client: TestClient) -> None:
+def test_s2_4_pagination_with_total(client: ContractClient) -> None:
     ids = [create(client, ASLEEP).json()["id"] for _ in range(5)]
 
     page = client.get("/api/tasks", params={"limit": 2, "offset": 1}).json()
@@ -79,7 +78,7 @@ def test_s2_4_pagination_with_total(client: TestClient) -> None:
 
 
 def test_s2_5_filter_by_status_counts_total(
-    client: TestClient, tool: ScriptedAsleep
+    client: ContractClient, tool: ScriptedAsleep
 ) -> None:
     tool.outcomes = ["fail", "ok"]
     failed = create(client, ASLEEP).json()["id"]
@@ -94,7 +93,7 @@ def test_s2_5_filter_by_status_counts_total(
 
 
 def test_s4_2_cancel_running_interrupts_tool(
-    client: TestClient, tool: ScriptedAsleep
+    client: ContractClient, tool: ScriptedAsleep
 ) -> None:
     tool.outcomes = ["block"]
     task_id = create(client, ASLEEP).json()["id"]
@@ -112,7 +111,7 @@ def test_s4_2_cancel_running_interrupts_tool(
 
 
 def test_s6_1_retry_failed_runs_again_with_same_id(
-    client: TestClient, tool: ScriptedAsleep
+    client: ContractClient, tool: ScriptedAsleep
 ) -> None:
     tool.outcomes = ["fail", "ok"]
     task_id = create(client, ASLEEP).json()["id"]
@@ -129,7 +128,7 @@ def test_s6_1_retry_failed_runs_again_with_same_id(
     assert tool.calls == 2
 
 
-def test_request_id_is_returned(client: TestClient) -> None:
+def test_request_id_is_returned(client: ContractClient) -> None:
     given = client.get("/api/tasks", headers={"X-Request-ID": "abc-123"})
     generated = client.get("/api/tasks")
 

@@ -7,7 +7,6 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app.domain.job import Job, JobStatus
@@ -19,6 +18,7 @@ from app.repositories.sql import SqlUnitOfWork
 from app.services.jobs import request_fingerprint
 from app.settings import Settings
 from app.tools.asleep import AsleepParams, AsleepResult
+from tests.contract import ContractClient
 
 
 class ScriptedAsleep(Tool[AsleepParams, AsleepResult]):
@@ -52,17 +52,17 @@ class ScriptedAsleep(Tool[AsleepParams, AsleepResult]):
         return AsleepResult(slept_seconds=params.seconds)
 
 
-type ClientFactory = Callable[..., TestClient]
+type ClientFactory = Callable[..., ContractClient]
 
 
 @pytest.fixture
 def make_client(database_url: str) -> Iterator[ClientFactory]:
     """Запускает приложение на тестовой базе; каждый вызов — новый «процесс» сервиса."""
-    clients: list[TestClient] = []
+    clients: list[ContractClient] = []
 
-    def factory(registry: Registry | None = None, **kwargs: Any) -> TestClient:  # pyright: ignore[reportExplicitAny, reportAny]
+    def factory(registry: Registry | None = None, **kwargs: Any) -> ContractClient:  # pyright: ignore[reportExplicitAny, reportAny]
         app = create_app(Settings(database_url=database_url), registry=registry)
-        client = TestClient(app, **kwargs)  # pyright: ignore[reportAny]
+        client = ContractClient(app, **kwargs)  # pyright: ignore[reportAny]
         _ = client.__enter__()
         clients.append(client)
         return client
@@ -78,12 +78,12 @@ def tool() -> ScriptedAsleep:
 
 
 @pytest.fixture
-def client(make_client: ClientFactory, tool: ScriptedAsleep) -> TestClient:
+def client(make_client: ClientFactory, tool: ScriptedAsleep) -> ContractClient:
     return make_client(Registry([tool]))
 
 
 def create(
-    client: TestClient,
+    client: ContractClient,
     body: dict[str, object] | None = None,
     key: str | None = None,
 ) -> httpx.Response:
@@ -95,7 +95,7 @@ def create(
 
 
 def wait_status(
-    client: TestClient, task_id: str, status: str, timeout: float = 5.0
+    client: ContractClient, task_id: str, status: str, timeout: float = 5.0
 ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]
     deadline = time.monotonic() + timeout
     while True:
@@ -113,7 +113,7 @@ ASLEEP: dict[str, object] = {
 }
 
 
-def app_state(client: TestClient) -> Any:  # pyright: ignore[reportExplicitAny]
+def app_state(client: ContractClient) -> Any:  # pyright: ignore[reportExplicitAny]
     return cast(FastAPI, client.app).state
 
 

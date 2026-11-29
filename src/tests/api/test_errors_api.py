@@ -1,7 +1,6 @@
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from tests.api.conftest import (
     ASLEEP,
@@ -14,9 +13,10 @@ from tests.api.conftest import (
     insert_job,
     wait_status,
 )
+from tests.contract import ContractClient
 
 
-def test_s1_4_same_key_other_body_is_rejected(client: TestClient) -> None:
+def test_s1_4_same_key_other_body_is_rejected(client: ContractClient) -> None:
     first = create(client, ASLEEP, key="reused")
     other = {**ASLEEP, "params": {"seconds": 2}}
 
@@ -34,7 +34,7 @@ def test_s1_4_same_key_other_body_is_rejected(client: TestClient) -> None:
 
 
 def test_s1_5_queue_unavailable_returns_503_and_retry_with_same_key_creates(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: ContractClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     queue = app_state(client).queue
     original = queue.enqueue
@@ -55,7 +55,7 @@ def test_s1_5_queue_unavailable_returns_503_and_retry_with_same_key_creates(
     assert create(client, ASLEEP, key="after-outage").status_code == 201
 
 
-def test_s2_2_unknown_task_is_404(client: TestClient) -> None:
+def test_s2_2_unknown_task_is_404(client: ContractClient) -> None:
     task_id = str(uuid4())
 
     response = client.get(f"/api/tasks/{task_id}")
@@ -69,7 +69,7 @@ def test_s2_2_unknown_task_is_404(client: TestClient) -> None:
 
 
 def test_s2_2_foreign_task_is_indistinguishable_from_missing(
-    client: TestClient, database_url: str
+    client: ContractClient, database_url: str
 ) -> None:
     job = foreign_job()
     insert_job(database_url, job)
@@ -85,7 +85,7 @@ def test_s2_2_foreign_task_is_indistinguishable_from_missing(
         assert "чужое" not in response.text
 
 
-def test_s2_4_limit_above_maximum_is_rejected(client: TestClient) -> None:
+def test_s2_4_limit_above_maximum_is_rejected(client: ContractClient) -> None:
     response = client.get("/api/tasks", params={"limit": 1000})
 
     assert response.status_code == 422
@@ -103,7 +103,7 @@ def test_s2_4_limit_above_maximum_is_rejected(client: TestClient) -> None:
 
 
 def test_s4_3_cancel_finished_is_409_and_status_unchanged(
-    client: TestClient,
+    client: ContractClient,
 ) -> None:
     task_id = create(client, ASLEEP).json()["id"]
     wait_status(client, task_id, "finished")
@@ -119,7 +119,7 @@ def test_s4_3_cancel_finished_is_409_and_status_unchanged(
     assert client.get(f"/api/tasks/{task_id}").json()["status"] == "finished"
 
 
-def test_s6_2_retry_finished_is_409(client: TestClient) -> None:
+def test_s6_2_retry_finished_is_409(client: ContractClient) -> None:
     task_id = create(client, ASLEEP).json()["id"]
     wait_status(client, task_id, "finished")
 
@@ -129,7 +129,7 @@ def test_s6_2_retry_finished_is_409(client: TestClient) -> None:
     assert error_of(response.json())["code"] == "invalid_transition"
 
 
-def test_s7_1_delete_finished_hides_task(client: TestClient) -> None:
+def test_s7_1_delete_finished_hides_task(client: ContractClient) -> None:
     task_id = create(client, ASLEEP).json()["id"]
     wait_status(client, task_id, "finished")
 
@@ -142,7 +142,7 @@ def test_s7_1_delete_finished_hides_task(client: TestClient) -> None:
 
 
 def test_s7_2_delete_running_is_409_and_task_keeps_running(
-    client: TestClient, tool: ScriptedAsleep
+    client: ContractClient, tool: ScriptedAsleep
 ) -> None:
     tool.outcomes = ["block"]
     task_id = create(client, ASLEEP).json()["id"]
@@ -158,7 +158,7 @@ def test_s7_2_delete_running_is_409_and_task_keeps_running(
     assert client.get(f"/api/tasks/{task_id}").json()["status"] == "running"
 
 
-def test_s7_4_key_of_deleted_task_stays_used(client: TestClient) -> None:
+def test_s7_4_key_of_deleted_task_stays_used(client: ContractClient) -> None:
     task_id = create(client, ASLEEP, key="old").json()["id"]
     wait_status(client, task_id, "finished")
     assert client.delete(f"/api/tasks/{task_id}").status_code == 204
@@ -170,7 +170,7 @@ def test_s7_4_key_of_deleted_task_stays_used(client: TestClient) -> None:
     assert client.get("/api/tasks").json()["total"] == 0
 
 
-def test_e2_1_non_positive_seconds_is_422_and_not_saved(client: TestClient) -> None:
+def test_e2_1_non_positive_seconds_is_422_and_not_saved(client: ContractClient) -> None:
     response = create(client, {**ASLEEP, "params": {"seconds": 0}})
 
     assert response.status_code == 422
@@ -191,7 +191,7 @@ def test_e2_1_non_positive_seconds_is_422_and_not_saved(client: TestClient) -> N
     assert client.get("/api/tasks").json()["total"] == 0
 
 
-def test_e2_2_unknown_type_is_422(client: TestClient) -> None:
+def test_e2_2_unknown_type_is_422(client: ContractClient) -> None:
     response = create(client, {"name": "x", "type": "resize_image", "params": {}})
 
     assert response.status_code == 422
@@ -208,7 +208,7 @@ def test_e2_2_unknown_type_is_422(client: TestClient) -> None:
     }
 
 
-def test_e2_missing_idempotency_key_is_422(client: TestClient) -> None:
+def test_e2_missing_idempotency_key_is_422(client: ContractClient) -> None:
     response = client.post("/api/tasks", json=ASLEEP)
 
     assert response.status_code == 422
@@ -246,7 +246,7 @@ def test_e2_every_violation_is_listed(make_client: ClientFactory) -> None:
     }
 
 
-def test_e2_invalid_uuid_in_path_is_422(client: TestClient) -> None:
+def test_e2_invalid_uuid_in_path_is_422(client: ContractClient) -> None:
     response = client.get("/api/tasks/not-a-uuid")
 
     assert response.status_code == 422
@@ -262,7 +262,7 @@ def test_e2_invalid_uuid_in_path_is_422(client: TestClient) -> None:
     }
 
 
-def test_e2_malformed_json_is_422(client: TestClient) -> None:
+def test_e2_malformed_json_is_422(client: ContractClient) -> None:
     response = client.post(
         "/api/tasks",
         content=b"{not json",
