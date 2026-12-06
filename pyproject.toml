@@ -20,6 +20,7 @@ dev = [
     "basedpyright>=1.31",
     "jsonschema>=4.23",
     "pytest>=8.4",
+    "pytest-cov>=7.1.0",
     "ruff>=0.13",
     "types-pyyaml>=6.0.12.20261122",
 ]
@@ -30,7 +31,21 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["src/tests"]
-addopts = "-q"
+addopts = "-q --cov --cov-report=term-missing:skip-covered"
+
+[tool.coverage.run]
+source = ["src/app"]
+branch = true
+
+[tool.coverage.report]
+# Порог согласован с docs/testing.md, раздел «Покрытие»: ниже 85% pytest падает, а с ним и CI.
+fail_under = 85
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    '^\s*\.\.\.$',
+]
 
 [tool.ruff]
 src = ["src"]
@@ -48,3 +63,5 @@ known-first-party = ["app"]
 include = ["src"]
 extraPaths = ["src"]
 pythonVersion = "3.14"
+# Предупреждения показываются, но проверку (и CI) роняют только ошибки типов.
+failOnWarnings = false
