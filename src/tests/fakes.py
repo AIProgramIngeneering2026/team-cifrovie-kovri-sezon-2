@@ -67,6 +67,9 @@ class InMemoryTasks:
         except InvalidTransition as exc:
             self.rejected.append(f"{exc.action} from {exc.status}")
 
+    async def release(self, job_id: str, attempt: int) -> None:
+        self.jobs[job_id].release_attempt(attempt)
+
 
 class EchoParams(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")

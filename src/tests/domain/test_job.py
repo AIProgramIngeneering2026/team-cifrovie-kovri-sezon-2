@@ -186,3 +186,39 @@ def test_delete_active_job_is_rejected(status: JobStatus) -> None:
         job.delete(T0)
     assert exc_info.value.code == "task_active"
     assert (job.status, job.deleted_at) == (status, None)
+
+
+def test_release_attempt_when_current_attempt_ended_allows_next_attempt_now() -> None:
+    job = make_job()
+    _ = job.start_attempt(1, timedelta(hours=1), at=T0)
+    released_at = T0 + timedelta(seconds=2)
+
+    job.release_attempt(1, at=released_at)
+    attempt = job.start_attempt(2, LEASE, at=released_at)
+
+    assert attempt == 2
+    assert job.status is S.RUNNING
+    assert job.attempt_deadline == released_at + LEASE
+
+
+def test_release_attempt_when_attempt_is_stale_keeps_deadline() -> None:
+    job = make_job()
+    _ = job.start_attempt(1, LEASE, at=T0)
+    _ = job.start_attempt(2, LEASE, at=T0 + LEASE)
+    deadline = job.attempt_deadline
+
+    job.release_attempt(1, at=T0 + LEASE)
+
+    assert job.attempt_deadline == deadline
+    with pytest.raises(InvalidTransition):
+        _ = job.start_attempt(3, LEASE, at=T0 + LEASE)
+
+
+@pytest.mark.parametrize("status", [S.CREATED, S.FINISHED, S.FAILED, S.CANCELLED])
+def test_release_attempt_when_job_not_running_changes_nothing(status: JobStatus) -> None:
+    job = make_job(status)
+    before = (job.status, job.attempt, job.attempt_deadline)
+
+    job.release_attempt(job.attempt, at=T0)
+
+    assert (job.status, job.attempt, job.attempt_deadline) == before

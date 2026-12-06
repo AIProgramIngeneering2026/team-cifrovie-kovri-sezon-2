@@ -51,6 +51,10 @@ class TaskService(Protocol):
         """attempt=None — итог текущей попытки, которая сама не ответила (worker_lost)."""
         ...
 
+    async def release(self, job_id: str, attempt: int) -> None:
+        """Попытка attempt закончилась без итога — освободить её срок (Job.release_attempt)."""
+        ...
+
 
 class RetryAttempt(Exception):
     """Попытка не удалась, но попытки ещё есть: очередь повторит задание внутри running."""
@@ -133,6 +137,8 @@ class Dispatcher:
         except TimeoutError:
             if attempt < self._max_attempts:
                 logger.warning("job %s: таймаут попытки %s, повтор", job_id, attempt)
+                # Tool уже прерван — следующую попытку не нужно ждать до конца срока.
+                await self._release(job_id, job.attempt)
                 raise RetryAttempt from None
             await self._fail(
                 job_id,
@@ -151,7 +157,24 @@ class Dispatcher:
             )
             return
 
-        await self._tasks.finish(job_id, result.model_dump(mode="json"), job.attempt)
+        try:
+            await self._tasks.finish(
+                job_id, result.model_dump(mode="json"), job.attempt
+            )
+        except Exception:
+            # Итог не записан (например, БД недоступна): очередь повторит попытку, а Tool
+            # уже не работает — срок попытки освобождаем, если хранилище это позволит.
+            await self._release(job_id, job.attempt)
+            raise
+
+    async def _release(self, job_id: str, attempt: int) -> None:
+        try:
+            await self._tasks.release(job_id, attempt)
+        except Exception:
+            # Не удалось — следующая попытка дождётся конца срока, как при падении воркера.
+            logger.warning(
+                "job %s: не удалось освободить срок попытки %s", job_id, attempt
+            )
 
     def _attempt_lease(self) -> timedelta:
         """Дольше самого большого timeout_seconds попытка не живёт: run прерывается по timeout_for."""
