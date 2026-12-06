@@ -44,9 +44,9 @@ jobs:
       - name: Ruff
         run: uv run ruff check . --output-format=github
 
-      # Предупреждения (их сотни из-за режима all) не блокируют merge, ошибки типов — блокируют.
+      # Предупреждения не блокируют merge (failOnWarnings = false в pyproject.toml), ошибки типов — блокируют.
       - name: Basedpyright
-        run: uv run basedpyright --level error
+        run: uv run basedpyright
 
       # Порог покрытия задаётся в pyproject.toml (задача #53, docs/testing.md):
       # pytest падает, если покрытие ниже порога, и этот шаг блокирует merge.

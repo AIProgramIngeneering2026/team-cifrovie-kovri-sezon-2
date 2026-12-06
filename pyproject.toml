@@ -48,3 +48,5 @@ known-first-party = ["app"]
 include = ["src"]
 extraPaths = ["src"]
 pythonVersion = "3.14"
+# Предупреждения показываются, но проверку (и CI) роняют только ошибки типов.
+failOnWarnings = false
