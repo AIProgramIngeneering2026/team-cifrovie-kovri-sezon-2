@@ -166,6 +166,19 @@ class Job:
         self.started_at = now
         return attempt
 
+    def release_attempt(self, attempt: int, at: datetime | None = None) -> None:
+        """Попытка attempt точно закончилась без итога: её срок истекает сейчас.
+
+        Dispatcher вызывает это, когда сам прервал Tool по таймауту или не смог записать
+        итог, — тогда следующую попытку не нужно ждать до конца срока. Не переход: статус
+        не меняется. Срок устаревшей попытки или задания не в running не трогается.
+        """
+        if self.status is not JobStatus.RUNNING or attempt != self.attempt:
+            return
+        now = at or _now()
+        if self.attempt_deadline is not None and self.attempt_deadline > now:
+            self.attempt_deadline = now
+
     def _can_start_next_attempt(self, attempt: int, now: datetime) -> bool:
         if self.status is not JobStatus.RUNNING or attempt <= self.attempt:
             return False

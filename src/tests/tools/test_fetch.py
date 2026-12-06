@@ -54,6 +54,9 @@ class Tasks:
     ) -> None:
         self.outcome = ("failed", dict(error))
 
+    async def release(self, job_id: str, attempt: int) -> None:
+        pass
+
 
 def run_fetch(urls: list[str], http: FakeHttp) -> tuple[str, object] | None:
     tasks = Tasks({"urls": urls})

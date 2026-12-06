@@ -275,6 +275,9 @@ class WorkerTasks:
     ) -> None:
         _ = await self._apply(job_id, lambda j: j.fail(error, attempt=attempt))
 
+    async def release(self, job_id: str, attempt: int) -> None:
+        _ = await self._apply(job_id, lambda j: j.release_attempt(attempt))
+
     async def _apply(self, job_id: str, action: Callable[[Job], None]) -> bool:
         for _ in range(_CONFLICT_RETRIES):
             async with self._uow() as uow:

@@ -140,14 +140,6 @@ def fetch_items(result: object) -> list[Mapping[str, object]]:
 # ---------------------------------------------------------------- повторы
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Баг (находка 1): после таймаута повтор приходит сразу, а срок попытки (lease) — "
-        "максимальный timeout_seconds Registry; Job отклоняет попытку 2, и задание до "
-        "перезапуска сервиса остаётся в running без сообщения в очереди"
-    ),
-)
 def test_timeout_shorter_than_lease_retries_and_finally_fails_with_timeout() -> None:
     async def scenario() -> None:
         job = make_job("quick_timeout")
@@ -365,13 +357,6 @@ def test_fetch_urls_equal_after_normalization_are_rejected_as_not_unique(
 # ---------------------------------------------------------------- отказ внешнего сервиса
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Баг (находка 10): БД недоступна при записи результата — очередь повторяет сразу, "
-        "Job отклоняет попытку 2 до конца lease, и задание до перезапуска сервиса остаётся в running"
-    ),
-)
 def test_result_write_failure_is_retried_and_job_finally_finishes() -> None:
     async def scenario() -> None:
         job = make_job("short_echo")
