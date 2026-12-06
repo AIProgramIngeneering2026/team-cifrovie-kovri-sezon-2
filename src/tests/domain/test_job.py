@@ -186,3 +186,20 @@ def test_delete_active_job_is_rejected(status: JobStatus) -> None:
         job.delete(T0)
     assert exc_info.value.code == "task_active"
     assert (job.status, job.deleted_at) == (status, None)
+
+
+def test_awaits_worker_after_retry_when_no_attempt_started_is_true() -> None:
+    job = make_job(S.FAILED)
+
+    job.retry()
+
+    assert job.awaits_worker_after_retry is True
+
+
+@pytest.mark.parametrize("status", [S.CREATED, S.RUNNING, S.FINISHED, S.FAILED, S.CANCELLED])
+def test_awaits_worker_after_retry_when_not_after_retry_is_false(status: JobStatus) -> None:
+    job = make_job(status)
+
+    awaits = job.awaits_worker_after_retry
+
+    assert awaits is False

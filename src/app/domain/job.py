@@ -133,6 +133,11 @@ class Job:
     def is_terminal(self) -> bool:
         return self.status in TERMINAL_STATUSES
 
+    @property
+    def awaits_worker_after_retry(self) -> bool:
+        """running после retry, а воркер ещё не начал ни одной попытки."""
+        return self.status is JobStatus.RUNNING and self.attempt == self.attempt_base
+
     def can(self, action: JobAction) -> bool:
         allowed_from, _ = TRANSITIONS[action]
         return self.status in allowed_from

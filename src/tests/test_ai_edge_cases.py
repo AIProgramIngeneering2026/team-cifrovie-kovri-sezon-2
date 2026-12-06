@@ -165,13 +165,6 @@ def test_timeout_shorter_than_lease_retries_and_finally_fails_with_timeout() -> 
     asyncio.run(scenario())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Баг (находка 2): после 503 на retry задание остаётся в running без сообщения в "
-        "очереди, а повтор запроса получает 409 invalid_transition"
-    ),
-)
 def test_retry_after_queue_outage_can_be_repeated_and_job_is_enqueued() -> None:
     async def scenario() -> None:
         store = InMemoryStore()
@@ -192,6 +185,29 @@ def test_retry_after_queue_outage_can_be_repeated_and_job_is_enqueued() -> None:
         retried = await service.retry(USER, job.id)  # «запрос можно повторить позже»
 
         assert retried.status is S.RUNNING
+        assert queue.enqueued == [job.id, job.id]
+
+    asyncio.run(scenario())
+
+
+def test_retry_when_worker_already_started_attempt_is_rejected_and_not_enqueued() -> None:
+    # Находка 2: повтор retry разрешён, только пока задание ждёт воркера.
+    async def scenario() -> None:
+        store = InMemoryStore()
+        queue = Queue()
+        service = JobService(
+            lambda: InMemoryUnitOfWork(store), Registry([AsleepTool()]), queue
+        )
+        job, _ = await service.create(USER, "k", "p", "asleep", {"seconds": 5})
+        worker = WorkerTasks(lambda: InMemoryUnitOfWork(store))
+        _ = await worker.start(str(job.id), 1, LEASE)
+        await worker.fail(str(job.id), {"code": "x", "message": "m", "details": {}}, 1)
+        _ = await service.retry(USER, job.id)
+        _ = await worker.start(str(job.id), 1, LEASE)
+
+        with pytest.raises(InvalidTransition):
+            _ = await service.retry(USER, job.id)
+
         assert queue.enqueued == [job.id, job.id]
 
     asyncio.run(scenario())
