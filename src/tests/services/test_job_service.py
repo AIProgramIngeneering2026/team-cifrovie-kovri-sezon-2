@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,6 +12,7 @@ from app.services.jobs import (
     JobNotFound,
     JobService,
     ServiceUnavailable,
+    WorkerTasks,
 )
 from app.services.validation import ValidationFailed
 from app.tools.asleep import AsleepTool
@@ -102,6 +104,30 @@ def test_s4_1_cancel_created_job() -> None:
         assert cancelled.status is JobStatus.CANCELLED
         assert queue.aborted == [job.id]
         assert (await service.get(USER, job.id)).status is JobStatus.CANCELLED
+
+    asyncio.run(scenario())
+
+
+def test_s4_2_result_after_cancel_of_running_job_is_discarded() -> None:
+    """job-lifecycle.md: finish не из running отбрасывается, задание остаётся cancelled."""
+
+    async def scenario() -> None:
+        store = InMemoryStore()
+        service = JobService(
+            lambda: InMemoryUnitOfWork(store),
+            Registry([AsleepTool()]),
+            RecordingQueue(),
+        )
+        worker = WorkerTasks(lambda: InMemoryUnitOfWork(store))
+        job, _ = await service.create(USER, "k", "p", "asleep", {"seconds": 5})
+        started = await worker.start(str(job.id), 1, timedelta(minutes=1))
+        assert started is not None
+        _ = await service.cancel(USER, job.id)
+
+        await worker.finish(str(job.id), {"slept_seconds": 5}, started.attempt)
+
+        stored = await service.get(USER, job.id)
+        assert (stored.status, stored.result) == (JobStatus.CANCELLED, None)
 
     asyncio.run(scenario())
 
