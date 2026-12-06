@@ -74,7 +74,7 @@ stateDiagram-v2
 | Попытка | Текущее состояние | Ответ |
 |---|---|---|
 | `cancel` | `finished`, `failed`, `cancelled` | `409`, `code: invalid_transition` |
-| `retry` | `created`, `running`, `finished`, `cancelled` | `409`, `code: invalid_transition` |
+| `retry` | `created`, `running`, `finished`, `cancelled` | `409`, `code: invalid_transition`. Исключение — `running` после `retry`, пока воркер не начал ни одной попытки (например, предыдущий `retry` получил `503`, потому что очередь была недоступна): повторный `retry` не меняет статус, снова ставит задание в очередь и отвечает `200`. Лишнее сообщение безопасно: вторую попытку с тем же номером Job отклоняет. |
 | `cancel` / `retry` чужого, удалённого или несуществующего задания | любое | `404` — существование чужого задания не раскрывается |
 
 Тело ответа `409` (единый формат ошибок API — схема `Error` в [api/openapi.yaml](api/openapi.yaml)):

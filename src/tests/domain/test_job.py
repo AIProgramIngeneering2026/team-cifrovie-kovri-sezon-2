@@ -323,6 +323,27 @@ def test_job_delete_active_job_is_rejected_and_not_deleted(status: JobStatus) ->
     assert (job.status, job.deleted_at) == (status, None)
 
 
+def test_awaits_worker_after_retry_when_no_attempt_started_is_true() -> None:
+    job = make_job(S.FAILED)
+
+    job.retry()
+
+    assert job.awaits_worker_after_retry is True
+
+
+@pytest.mark.parametrize(
+    "status", [S.CREATED, S.RUNNING, S.FINISHED, S.FAILED, S.CANCELLED]
+)
+def test_awaits_worker_after_retry_when_not_after_retry_is_false(
+    status: JobStatus,
+) -> None:
+    job = make_job(status)
+
+    awaits = job.awaits_worker_after_retry
+
+    assert awaits is False
+
+
 def test_release_attempt_when_current_attempt_ended_allows_next_attempt_now() -> None:
     job = make_job()
     _ = job.start_attempt(1, timedelta(hours=1), at=T0)
@@ -350,7 +371,9 @@ def test_release_attempt_when_attempt_is_stale_keeps_deadline() -> None:
 
 
 @pytest.mark.parametrize("status", [S.CREATED, S.FINISHED, S.FAILED, S.CANCELLED])
-def test_release_attempt_when_job_not_running_changes_nothing(status: JobStatus) -> None:
+def test_release_attempt_when_job_not_running_changes_nothing(
+    status: JobStatus,
+) -> None:
     job = make_job(status)
     before = (job.status, job.attempt, job.attempt_deadline)
 

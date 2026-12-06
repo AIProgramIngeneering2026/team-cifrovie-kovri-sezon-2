@@ -183,7 +183,7 @@ class JobService:
         return job
 
     async def retry(self, user_id: UUID, job_id: UUID) -> Job:
-        job = await self._change(user_id, job_id, lambda j: j.retry())
+        job = await self._change(user_id, job_id, _retry)
         try:
             await self._queue.enqueue(job_id)
         except Exception as exc:
@@ -235,6 +235,13 @@ class JobService:
             ) from None
         dumped: dict[str, object] = model.model_dump(mode="json")
         return dumped
+
+
+def _retry(job: Job) -> None:
+    # Повтор retry, пока задание ждёт воркера (например, после 503 очереди), — не переход:
+    # статус не меняется, задание просто снова ставится в очередь (job-lifecycle.md).
+    if not job.awaits_worker_after_retry:
+        job.retry()
 
 
 def _visible(job: Job | None, user_id: UUID, job_id: UUID) -> Job:
