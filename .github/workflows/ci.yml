@@ -1,0 +1,54 @@
+# CI командного репозитория: OpenAPI, ruff, basedpyright и pytest (в том числе независимость ядра —
+# src/tests/test_architecture.py) на каждом PR в main и push в main.
+# Обязательная проверка для защиты ветки main — job «checks» (Settings → Branches → Require status checks).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Установить Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Установить зависимости по uv.lock
+        run: uv sync --locked
+
+      - name: OpenAPI валиден
+        run: uvx --from openapi-spec-validator openapi-spec-validator docs/api/openapi.yaml
+
+      - name: Ruff
+        run: uv run ruff check . --output-format=github
+
+      # Предупреждения (их сотни из-за режима all) не блокируют merge, ошибки типов — блокируют.
+      - name: Basedpyright
+        run: uv run basedpyright --level error
+
+      # Порог покрытия задаётся в pyproject.toml (задача #53, docs/testing.md):
+      # pytest падает, если покрытие ниже порога, и этот шаг блокирует merge.
+      - name: Pytest
+        run: uv run pytest

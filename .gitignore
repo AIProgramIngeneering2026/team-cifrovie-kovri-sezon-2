@@ -22,7 +22,8 @@ __pycache__/
 
 # Агенты
 .claude
-.github
+.github/*
+!.github/workflows/
 .harness
 CLAUDE.md
 docs/harness
