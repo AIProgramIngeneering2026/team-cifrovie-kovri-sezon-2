@@ -76,6 +76,13 @@ uv run pytest    # все тесты одной командой: ядро, API,
 
 Проверки перед PR (CONTRIBUTING.md): `uv run ruff check`, `uv run basedpyright`, `uv run pytest`.
 
+### Покрытие кода
+
+`uv run pytest` сам измеряет покрытие строк и ветвей кода `src/app` (pytest-cov, настройки — в `pyproject.toml`,
+разделы `[tool.coverage.*]`), печатает непокрытые строки и **падает, если общее покрытие ниже 85%** — так порог
+проверяется и в CI. HTML-отчёт по файлам: `uv run pytest --cov-report=html`, затем открыть `htmlcov/index.html`.
+Порог и цели по ядру и критичным ветвям — в [docs/testing.md](docs/testing.md), раздел «Покрытие».
+
 ## Границы первой версии
 
 В систему входят:
