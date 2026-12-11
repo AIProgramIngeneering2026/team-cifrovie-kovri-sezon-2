@@ -8,8 +8,15 @@ import httpx
 
 from app.domain.tool import HttpAdapterError, HttpResponse, HttpStream
 
-# Повторяем только временные сбои. Нарушение контракта ответа повтором не лечится.
+# Повторяем только временные сбои (tool-contract §7, fetch). Нарушение контракта,
+# too_large и прочие статусы повтором не лечатся.
 _TRANSIENT_ERRORS = frozenset({"network_error", "timeout"})
+_TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+
+CONNECT_TIMEOUT = 5.0
+READ_TIMEOUT = 10.0
+ATTEMPT_TIMEOUT = 15.0
+TOTAL_BUDGET = 40.0
 
 
 @dataclass
@@ -69,6 +76,10 @@ class _Stream:
                 if read > self._max_bytes:
                     raise HttpAdapterError("too_large", _too_large(self._max_bytes))
                 yield chunk
+        except httpx.TimeoutException as exc:
+            raise HttpAdapterError(
+                "timeout", "Превышено время ожидания ответа"
+            ) from exc
         except httpx.TransportError as exc:
             raise HttpAdapterError("network_error", _describe(exc)) from exc
 
@@ -81,11 +92,20 @@ def _describe(exc: httpx.TransportError) -> str:
     return f"Сетевая ошибка: {type(exc).__name__}"
 
 
-class HttpxAdapter:
-    """HttpAdapter на httpx: таймаут, ограниченный retry сетевых сбоев, лимит размера.
+def _is_transient(exc: HttpAdapterError) -> bool:
+    return exc.code in _TRANSIENT_ERRORS or (
+        exc.code == "http_status" and exc.status_code in _TRANSIENT_STATUSES
+    )
 
-    После чтения тела проверяет контракт операции: успешный статус и обязательные заголовки
-    (tool-contract §4–5).
+
+class HttpxAdapter:
+    """HttpAdapter на httpx: таймауты, ограниченный retry временных сбоев, лимит размера.
+
+    После чтения тела проверяет контракт операции: успешный статус и обязательные заголовки.
+    Ожидание ограничено дважды: каждая попытка — attempt_timeout (подключение и чтение
+    отдельно — таймаутами httpx), вызов get целиком — total_budget вместе с повторами и паузами.
+    Новая попытка не начинается, если пауза и её таймаут не помещаются в остаток бюджета
+    (tool-contract §7, fetch).
     """
 
     def __init__(
@@ -94,12 +114,19 @@ class HttpxAdapter:
         *,
         retries: int = 2,
         backoff: float = 0.5,
+        connect_timeout: float = CONNECT_TIMEOUT,
+        read_timeout: float = READ_TIMEOUT,
+        attempt_timeout: float = ATTEMPT_TIMEOUT,
+        total_budget: float = TOTAL_BUDGET,
     ) -> None:
         self._client: httpx.AsyncClient = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(10.0), follow_redirects=True
+            timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
+            follow_redirects=True,
         )
         self._retries: int = retries
         self._backoff: float = backoff
+        self._attempt_timeout: float = attempt_timeout
+        self._total_budget: float = total_budget
 
     async def get(
         self,
@@ -108,25 +135,40 @@ class HttpxAdapter:
         max_bytes: int,
         required_headers: Sequence[str] = (),
     ) -> HttpResponse:
-        error = HttpAdapterError("network_error", "Запрос не выполнен")
-        for attempt in range(self._retries + 1):
-            if attempt:
-                await asyncio.sleep(self._backoff * 2 ** (attempt - 1))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._total_budget
+        attempt = 0
+        while True:
             try:
-                response = await self._read(url, max_bytes)
+                response = await self._attempt(url, max_bytes, deadline)
                 _check_contract(response, required_headers)
                 return response
             except HttpAdapterError as exc:
-                if exc.code not in _TRANSIENT_ERRORS:
-                    raise  # повтор не поможет: ошибка ответа или контракта
-                error = exc
-        raise error
+                if not _is_transient(exc) or attempt >= self._retries:
+                    raise  # повтор не поможет или попытки кончились
+                delay = self._backoff * 2**attempt
+                if loop.time() + delay + self._attempt_timeout > deadline:
+                    raise  # следующая попытка не уложится в общий бюджет
+                attempt += 1
+                await asyncio.sleep(delay)
 
     def stream(self, url: str, *, max_bytes: int) -> HttpStream:
         return _Stream(self._client, url, max_bytes)
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def _attempt(self, url: str, max_bytes: int, deadline: float) -> _Response:
+        """Одна попытка: не дольше attempt_timeout и не позже общего срока."""
+        loop = asyncio.get_running_loop()
+        limit = min(self._attempt_timeout, deadline - loop.time())
+        try:
+            async with asyncio.timeout(limit):
+                return await self._read(url, max_bytes)
+        except TimeoutError as exc:
+            raise HttpAdapterError(
+                "timeout", "Превышено время ожидания ответа"
+            ) from exc
 
     async def _read(self, url: str, max_bytes: int) -> _Response:
         async with _Stream(self._client, url, max_bytes) as stream:
