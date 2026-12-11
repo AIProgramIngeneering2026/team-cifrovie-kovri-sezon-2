@@ -1,6 +1,7 @@
-# Личные настройки Claude Code и рабочие деревья агентов
+# Личные настройки Claude Code, рабочие деревья агентов и состояние харнеса
 .claude/settings.local.json
 .claude/worktrees/
+.harness/state/
 
 # Python
 __pycache__/
@@ -23,11 +24,3 @@ htmlcov/
 .env
 .env.*
 
-# Агенты
-.claude
-.github/*
-!.github/workflows/
-.harness
-CLAUDE.md
-docs/harness
-scripts/
