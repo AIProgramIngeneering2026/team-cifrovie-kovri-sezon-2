@@ -11,6 +11,7 @@ Tool только выполняет операцию: получает пара
 
 ```python
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import Any, ClassVar, Protocol
 
 from pydantic import BaseModel
@@ -19,7 +20,10 @@ from pydantic import BaseModel
 class HttpAdapter(Protocol):
     """Единственный путь Tool во внешнюю сеть: таймаут, ограниченный retry, лимит размера."""
 
-    async def get(self, url: str, *, max_bytes: int) -> "HttpResponse": ...
+    # required_headers — обязательные заголовки контракта операции; без них — contract_violation
+    async def get(
+        self, url: str, *, max_bytes: int, required_headers: Sequence[str] = ()
+    ) -> "HttpResponse": ...
     def stream(self, url: str, *, max_bytes: int) -> "HttpStream": ...
 
 
@@ -147,6 +151,9 @@ HTTP GET) и этому требованию удовлетворяют.
 | Контракт ответа | Успешный ответ — `2xx` с обязательным заголовком `Content-Type`. Если `Content-Type` содержит `json`, тело должно быть корректным JSON. |
 | Результат | Список в порядке `urls`; для каждого URL — `{url, ok, status_code, content_type, body, error}`. `body` — JSON, если ответ в JSON, иначе текст, обрезанный до 64 КБ. `error` — `{code, message}` или `null`. |
 | Частичные неудачи | Недоступный URL, таймаут, ответ `4xx`/`5xx`, ответ без `Content-Type`, невалидный JSON при `Content-Type: application/json` или ответ больше 1 МБ — это элемент результата с `ok: false` и заполненным `error`. Задание при этом `finished`, даже если ошибки по всем URL (requirements, сценарий 5). |
+| Ожидание | Подключение — 5 с, ожидание очередной порции ответа — 10 с, попытка целиком — 15 с (медленная отдача тела по байту прерывается по пределу попытки). Общий бюджет одного URL вместе с повторами и паузами — 40 с, меньше `timeout_seconds`, поэтому зависший сервис даёт элемент `timeout`, а не таймаут всего задания. |
+| Повторы | Повторяются временные сбои: `network_error`, `timeout`, ответы `429`, `502`, `503`, `504`. Не повторяются: прочие не-`2xx`, `contract_violation`, `invalid_body`, `too_large` — повтор не изменит ответ. Не больше 2 повторов (3 попытки), паузы 0,5 и 1 с. Новая попытка не начинается, если пауза и её предел (15 с) не помещаются в остаток бюджета. Если повторы не помогли, в элементе — ошибка последней попытки. |
+| Защита от дубликатов | Не нужна: `fetch` выполняет только GET, у которого нет побочных эффектов (§6), поэтому повторный запрос к внешнему сервису безопасен. |
 | Отказы | Только непредвиденная ошибка — `internal_error` |
 | Отмена | Прерывает все незавершённые запросы |
 | `timeout_seconds` | 120 |
