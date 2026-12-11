@@ -96,7 +96,8 @@ Tool **не получает** и не должен знать: пользова
 | Отмена задания | Получает `asyncio.CancelledError` в ближайшей точке `await`, освобождает ресурсы (`finally` / `async with`) и пробрасывает исключение дальше | `cancelled` ([job-lifecycle.md](job-lifecycle.md)). Перехватывать и «глушить» `CancelledError` запрещено. |
 
 Коды ошибок — строки в `snake_case`, общие для всех Tool, если смысл совпадает: `http_status`,
-`network_error`, `too_large`, `not_html`, `internal_error`, `timeout`, `worker_lost`.
+`contract_violation`, `invalid_body`, `network_error`, `too_large`, `not_html`, `internal_error`,
+`timeout`, `worker_lost`.
 
 ## 5. Кто проверяет параметры
 
@@ -143,8 +144,9 @@ HTTP GET) и этому требованию удовлетворяют.
 | | |
 |---|---|
 | Параметры | `urls: list[HttpUrl]`, от 1 до 20 адресов, без повторов |
+| Контракт ответа | Успешный ответ — `2xx` с обязательным заголовком `Content-Type`. Если `Content-Type` содержит `json`, тело должно быть корректным JSON. |
 | Результат | Список в порядке `urls`; для каждого URL — `{url, ok, status_code, content_type, body, error}`. `body` — JSON, если ответ в JSON, иначе текст, обрезанный до 64 КБ. `error` — `{code, message}` или `null`. |
-| Частичные неудачи | Недоступный URL, таймаут, ответ `4xx`/`5xx` или ответ больше 1 МБ — это элемент результата с `ok: false` и заполненным `error`. Задание при этом `finished`, даже если ошибки по всем URL (requirements, сценарий 5). |
+| Частичные неудачи | Недоступный URL, таймаут, ответ `4xx`/`5xx`, ответ без `Content-Type`, невалидный JSON при `Content-Type: application/json` или ответ больше 1 МБ — это элемент результата с `ok: false` и заполненным `error`. Задание при этом `finished`, даже если ошибки по всем URL (requirements, сценарий 5). |
 | Отказы | Только непредвиденная ошибка — `internal_error` |
 | Отмена | Прерывает все незавершённые запросы |
 | `timeout_seconds` | 120 |

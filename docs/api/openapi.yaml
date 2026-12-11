@@ -1553,12 +1553,13 @@ components:
         code:
           type: string
           description: |
-            `too_large`, `not_html`, `http_status`, `network_error` — отказ исполнителя;
+            `too_large`, `not_html`, `http_status`, `contract_violation`, `invalid_body`,
+            `network_error` — отказ исполнителя;
             `invalid_params` — сохранённые параметры не подошли под схему при запуске;
             `unknown_type` — тип операции сохранённого задания больше не зарегистрирован;
             `timeout`, `worker_lost` — исчерпаны попытки после таймаута или сбоя воркера;
             `internal_error` — непредвиденная ошибка исполнителя.
-          enum: [too_large, not_html, http_status, network_error, invalid_params, unknown_type, timeout, worker_lost, internal_error]
+          enum: [too_large, not_html, http_status, contract_violation, invalid_body, network_error, invalid_params, unknown_type, timeout, worker_lost, internal_error]
         message:
           type: string
         details:
@@ -1652,7 +1653,7 @@ components:
           properties:
             code:
               type: string
-              enum: [http_status, network_error, timeout, too_large]
+              enum: [http_status, contract_violation, invalid_body, network_error, timeout, too_large]
             message:
               type: string
 

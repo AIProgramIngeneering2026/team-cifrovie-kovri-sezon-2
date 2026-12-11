@@ -1,6 +1,6 @@
 # Крайние случаи, найденные ИИ (docs/ai-edge-cases.md); номер находки — в комментарии к тесту.
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar, override
 from uuid import UUID, uuid4
@@ -112,7 +112,13 @@ class RacingUnitOfWork(InMemoryUnitOfWork):
 class BrokenHttp:
     """Адаптер с ошибкой в коде: исключение не HttpAdapterError."""
 
-    async def get(self, url: str, *, max_bytes: int) -> HttpResponse:
+    async def get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        required_headers: Sequence[str] = (),
+    ) -> HttpResponse:
         raise RuntimeError("секрет: postgres://user:pass@db/jobs")
 
     def stream(self, url: str, *, max_bytes: int) -> HttpStream:
@@ -329,14 +335,19 @@ def test_fetch_status_code_on_2xx_boundaries_sets_ok(
     assert (item["ok"], item["status_code"]) == (ok, status_code)
 
 
-def test_fetch_invalid_json_with_json_content_type_returns_text() -> None:
-    # Находка 8.
+def test_fetch_invalid_json_with_json_content_type_is_invalid_body() -> None:
+    # Находка 8: Content-Type обещает JSON, но тело синтаксически неверно.
     url = "https://api.example.com/"
     http = FakeHttp({url: FakeResponse(url, 200, "application/json", b"{not json")})
 
     _, result, _ = run_fetch([url], http)
 
-    assert fetch_items(result)[0]["body"] == "{not json"
+    item = fetch_items(result)[0]
+    assert item["ok"] is False
+    assert item["body"] is None
+    error = item["error"]
+    assert isinstance(error, dict)
+    assert error["code"] == "invalid_body"
 
 
 def test_fetch_text_cut_inside_multibyte_char_is_truncated_without_error() -> None:
