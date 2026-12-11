@@ -1,0 +1,58 @@
+# Конфигурация харнеса команды cifrovie-kovri-sezon-2. Секретов здесь нет: только имена переменных окружения.
+
+[team]
+slug = "cifrovie-kovri-sezon-2"                  # папка teams/<slug>/ в Zadania
+repo = "AIProgramIngeneering2026/team-cifrovie-kovri-sezon-2"
+default_branch = "main"
+timezone = "Asia/Yekaterinburg"                  # все сроки курса — по Екатеринбургу (+05:00)
+
+[course]
+repo = "AIProgramIngeneering2026/Zadania"
+# Локальный клон Zadania. Порядок поиска: переменная HARNESS_ZADANIA_DIR, этот путь относительно
+# основного клона team-cifrovie-kovri-sezon-2, затем клон в .harness/state/Zadania (создаётся автоматически).
+local_path = "../Zadania"
+
+# Участники. reviewer — кто по CONTRIBUTING.md смотрит PR этого участника
+# (в команде двое, поэтому каждый проверяет PR другого).
+# token_env — ИМЯ переменной с токеном GitHub участника для запуска от его имени (scripts/harness/run.sh --as).
+# Значение токена в репозиторий не попадает.
+[[members]]
+login = "wedyza"
+student = "ГавриловКА"
+reviewer = "polya-krupina"
+token_env = "GH_TOKEN_WEDYZA"
+
+[[members]]
+login = "polya-krupina"
+student = "КрупинаПА"
+reviewer = "wedyza"
+token_env = "GH_TOKEN_POLYA_KRUPINA"
+
+[harness]
+# Кто сдаёт отчёт pN.md в Zadania: участник с индексом (N - 1) % 2 в списке members.
+# Если до срока осталось меньше report_fallback_hours, а отчёта нет — сдаёт любой, кто запустил /practice.
+report_fallback_hours = 6
+# За сколько часов до срока можно перехватить чужую задачу без PR (курс разрешает с 48 часов).
+takeover_hours_left = 24
+# Сколько раундов «замечания review → исправление» делает агент, прежде чем отметить PR как needs-human.
+max_fix_rounds = 2
+# Метка в теле всего, что создаёт харнес: по ней отличаем комментарии людей от комментариев агента.
+marker = "<!-- harness -->"
+
+[labels]
+practice_prefix = "practice:"    # practice:p3
+tracking = "harness:tracking"    # issue «план и статус практики»
+question = "question"            # вопрос команде
+assumption = "assumption"        # агент принял решение сам и ждёт подтверждения
+change_request = "change-request"
+answered = "answered"
+triaged = "triaged"
+blocked = "blocked"
+needs_human = "needs-human"
+
+[checks]
+# Ядро не зависит от веб-фреймворка, БД, очереди и HTTP-клиентов (практика 3, пункт 5).
+core_paths = ["src/app/domain"]
+forbidden_core_imports = ["fastapi", "starlette", "uvicorn", "sqlalchemy", "alembic", "asyncpg", "psycopg",
+                          "psycopg2", "sqlite3", "redis", "arq", "httpx", "requests", "aiohttp"]
+openapi = "docs/api/openapi.yaml"
