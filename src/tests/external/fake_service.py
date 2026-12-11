@@ -4,11 +4,14 @@
 без сети и учётных данных поставщика. Маршруты воспроизводят успешный ответ и типовые
 нарушения контракта: неверный статус, отсутствующий обязательный заголовок и
 некорректное тело при валидных статусе и заголовках. Fake считает полученные запросы.
+Тест может задать для пути свою последовательность ответов, задержку, медленную отдачу
+тела и обрыв соединения (FakeService.route).
 """
 
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,6 +30,13 @@ class Route:
     status: int
     content_type: str | None
     body: bytes
+    delay: float = 0.0  # пауза перед статусом и заголовками: «зависший» сервис
+    chunk_delay: float = 0.0  # тело отдаётся по байту с этой паузой: медленный ответ
+    drop: bool = False  # закрыть соединение, ничего не ответив: обрыв связи
+
+
+def drop() -> Route:
+    return Route(0, None, b"", drop=True)
 
 
 ROUTES: dict[str, Route] = {
@@ -45,14 +55,25 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         server = cast(_Server, self.server)
-        server.requests.append(path)
-        route = ROUTES.get(path, Route(404, "text/plain", NOT_FOUND_BODY))
+        route = server.next_route(path)
+        if route.delay and server.stopping.wait(route.delay):
+            return  # fake останавливается: зависший ответ больше никто не ждёт
+        if route.drop:
+            self.close_connection = True
+            return
         _ = self.send_response(route.status)
         if route.content_type is not None:
             self.send_header("Content-Type", route.content_type)
         self.send_header("Content-Length", str(len(route.body)))
         self.end_headers()
-        _ = self.wfile.write(route.body)
+        if not route.chunk_delay:
+            _ = self.wfile.write(route.body)
+            return
+        for i in range(len(route.body)):
+            _ = self.wfile.write(route.body[i : i + 1])
+            self.wfile.flush()
+            if server.stopping.wait(route.chunk_delay):
+                return
 
     @override
     def log_message(self, format: str, *args: object) -> None:
@@ -69,6 +90,24 @@ class _Server(ThreadingHTTPServer):
     ) -> None:
         super().__init__(server_address, handler)
         self.requests = []
+        self.stopping: threading.Event = threading.Event()
+        self.scripted: dict[str, deque[Route]] = {}
+        self._lock: threading.Lock = threading.Lock()
+
+    def next_route(self, path: str) -> Route:
+        """Записать запрос и выбрать ответ: заданная тестом очередь, затем ROUTES."""
+        with self._lock:
+            self.requests.append(path)
+            queue = self.scripted.get(path)
+            if queue:
+                # Последний ответ очереди повторяется для всех следующих запросов.
+                return queue.popleft() if len(queue) > 1 else queue[0]
+        return ROUTES.get(path, Route(404, "text/plain", NOT_FOUND_BODY))
+
+    @override
+    def handle_error(self, request: object, client_address: object) -> None:
+        # Клиент закрыл соединение по таймауту — для fake это штатно, трассировка не нужна.
+        pass
 
 
 class FakeService:
@@ -94,10 +133,17 @@ class FakeService:
     def request_count(self, path: str) -> int:
         return self._server.requests.count(path)
 
+    def route(self, path: str, *responses: Route) -> str:
+        """Задать ответы на path по порядку (последний повторяется); вернуть полный URL."""
+        with self._server._lock:  # pyright: ignore[reportPrivateUsage]
+            self._server.scripted[path] = deque(responses)
+        return f"{self.base_url}{path}"
+
     def start(self) -> None:
         self._thread.start()
 
     def close(self) -> None:
+        self._server.stopping.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=5)
