@@ -17,8 +17,24 @@ from app.domain.tool import HttpAdapter, HttpAdapterError, Tool, ToolContext
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_TEXT_BYTES = 64 * 1024
+# Контракт внешнего ответа для fetch: успешный статус и явно указанный тип содержимого.
+REQUIRED_HEADERS: tuple[str, ...] = ("content-type",)
 
-type FetchErrorCode = Literal["http_status", "network_error", "timeout", "too_large"]
+type FetchErrorCode = Literal[
+    "http_status",
+    "contract_violation",
+    "invalid_body",
+    "network_error",
+    "timeout",
+    "too_large",
+]
+# Коды адаптера, которые остаются кодами элемента результата; остальные — network_error.
+_ADAPTER_ERROR_CODES: dict[str, FetchErrorCode] = {
+    "http_status": "http_status",
+    "contract_violation": "contract_violation",
+    "timeout": "timeout",
+    "too_large": "too_large",
+}
 
 
 class FetchParams(BaseModel):
@@ -72,14 +88,14 @@ class FetchTool(Tool[FetchParams, FetchResult]):
 
 async def _fetch_one(http: HttpAdapter, url: str) -> FetchItem:
     try:
-        response = await http.get(url, max_bytes=MAX_RESPONSE_BYTES)
-    except HttpAdapterError as exc:
-        code: FetchErrorCode = (
-            "too_large"
-            if exc.code == "too_large"
-            else ("timeout" if exc.code == "timeout" else "network_error")
+        response = await http.get(
+            url, max_bytes=MAX_RESPONSE_BYTES, required_headers=REQUIRED_HEADERS
         )
-        return _failed(url, None, None, code, exc.message)
+    except HttpAdapterError as exc:
+        code: FetchErrorCode = _ADAPTER_ERROR_CODES.get(exc.code, "network_error")
+        return _failed(
+            url, exc.status_code, exc.content_type, code, exc.message
+        )
 
     if not 200 <= response.status_code < 300:
         return _failed(
@@ -89,12 +105,22 @@ async def _fetch_one(http: HttpAdapter, url: str) -> FetchItem:
             "http_status",
             f"Сервер ответил {response.status_code}",
         )
+    try:
+        body = _parse_body(response.content, response.content_type)
+    except ValueError:
+        return _failed(
+            url,
+            response.status_code,
+            response.content_type,
+            "invalid_body",
+            "Тело не является корректным JSON при Content-Type application/json",
+        )
     return FetchItem(
         url=url,
         ok=True,
         status_code=response.status_code,
         content_type=response.content_type,
-        body=_parse_body(response.content, response.content_type),
+        body=body,
         error=None,
     )
 
@@ -118,10 +144,7 @@ def _failed(
 
 def _parse_body(content: bytes, content_type: str | None) -> JsonValue:
     if content_type and "json" in content_type.lower():
-        try:
-            parsed: JsonValue = json.loads(content)  # pyright: ignore[reportAny]
-        except ValueError:
-            pass
-        else:
-            return parsed
+        # Заголовок обещает JSON: синтаксически неверное тело — ошибка, а не текст.
+        parsed: JsonValue = json.loads(content)  # pyright: ignore[reportAny]
+        return parsed
     return content[:MAX_TEXT_BYTES].decode("utf-8", errors="replace")

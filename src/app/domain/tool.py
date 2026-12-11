@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import ClassVar, Protocol
 
@@ -35,18 +35,41 @@ class HttpAdapterError(Exception):
     """Сбой внешнего запроса после всех повторов адаптера.
 
     Tool превращает его в ToolError или в элемент результата (tool-contract §4).
+    Для нарушений контракта ответа сохраняются статус, тип содержимого и детали проверки.
     """
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int | None = None,
+        content_type: str | None = None,
+        details: dict[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
-        self.code: str = code  # network_error | too_large
+        # network_error | timeout | too_large | http_status | contract_violation
+        self.code: str = code
         self.message: str = message
+        self.status_code: int | None = status_code
+        self.content_type: str | None = content_type
+        self.details: dict[str, object] = details or {}
 
 
 class HttpAdapter(Protocol):
-    """Единственный путь Tool во внешнюю сеть: таймаут, ограниченный retry, лимит размера."""
+    """Единственный путь Tool во внешнюю сеть: таймаут, ограниченный retry, лимит размера.
 
-    async def get(self, url: str, *, max_bytes: int) -> HttpResponse: ...
+    required_headers — обязательные заголовки контракта операции: если ответ их не содержит,
+    адаптер выбрасывает HttpAdapterError("contract_violation") после чтения тела.
+    """
+
+    async def get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        required_headers: Sequence[str] = (),
+    ) -> HttpResponse: ...
 
     def stream(self, url: str, *, max_bytes: int) -> HttpStream: ...
 

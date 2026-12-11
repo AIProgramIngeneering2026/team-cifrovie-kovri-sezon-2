@@ -32,6 +32,9 @@ package = false
 pythonpath = ["src"]
 testpaths = ["src/tests"]
 addopts = "-q --cov --cov-report=term-missing:skip-covered"
+markers = [
+    "integration: тесты внешней интеграции на локальном fake-сервисе (практика 6)",
+]
 
 [tool.coverage.run]
 source = ["src/app"]

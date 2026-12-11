@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
@@ -8,6 +8,9 @@ import httpx
 
 from app.domain.tool import HttpAdapterError, HttpResponse, HttpStream
 
+# Повторяем только временные сбои. Нарушение контракта ответа повтором не лечится.
+_TRANSIENT_ERRORS = frozenset({"network_error", "timeout"})
+
 
 @dataclass
 class _Response:
@@ -15,6 +18,7 @@ class _Response:
     status_code: int
     content_type: str | None
     content: bytes
+    headers: Mapping[str, str]
 
 
 class _Stream:
@@ -27,6 +31,7 @@ class _Stream:
         self.status_code: int = 0
         self.content_type: str | None = None
         self.content_length: int | None = None
+        self.headers: dict[str, str] = {}
 
     async def __aenter__(self) -> Self:
         try:
@@ -40,8 +45,9 @@ class _Stream:
             raise HttpAdapterError("network_error", _describe(exc)) from exc
         self.url = str(self._response.url)
         self.status_code = self._response.status_code
-        self.content_type = self._response.headers.get("content-type")
-        length = self._response.headers.get("content-length")
+        self.headers = {name.lower(): value for name, value in self._response.headers.items()}
+        self.content_type = self.headers.get("content-type")
+        length = self.headers.get("content-length")
         self.content_length = int(length) if length and length.isdigit() else None
         return self
 
@@ -76,7 +82,11 @@ def _describe(exc: httpx.TransportError) -> str:
 
 
 class HttpxAdapter:
-    """HttpAdapter на httpx: таймаут, ограниченный retry сетевых сбоев, лимит размера (tool-contract §5)."""
+    """HttpAdapter на httpx: таймаут, ограниченный retry сетевых сбоев, лимит размера.
+
+    После чтения тела проверяет контракт операции: успешный статус и обязательные заголовки
+    (tool-contract §4–5).
+    """
 
     def __init__(
         self,
@@ -91,16 +101,24 @@ class HttpxAdapter:
         self._retries: int = retries
         self._backoff: float = backoff
 
-    async def get(self, url: str, *, max_bytes: int) -> HttpResponse:
+    async def get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        required_headers: Sequence[str] = (),
+    ) -> HttpResponse:
         error = HttpAdapterError("network_error", "Запрос не выполнен")
         for attempt in range(self._retries + 1):
             if attempt:
                 await asyncio.sleep(self._backoff * 2 ** (attempt - 1))
             try:
-                return await self._read(url, max_bytes)
+                response = await self._read(url, max_bytes)
+                _check_contract(response, required_headers)
+                return response
             except HttpAdapterError as exc:
-                if exc.code == "too_large":
-                    raise  # повтор не поможет
+                if exc.code not in _TRANSIENT_ERRORS:
+                    raise  # повтор не поможет: ошибка ответа или контракта
                 error = exc
         raise error
 
@@ -122,4 +140,27 @@ class HttpxAdapter:
                 status_code=stream.status_code,
                 content_type=stream.content_type,
                 content=bytes(body),
+                headers=stream.headers,
+            )
+
+
+def _check_contract(response: _Response, required_headers: Sequence[str]) -> None:
+    """Проверить ответ по контракту операции после полного чтения тела."""
+    details: dict[str, object] = {"bytes_read": len(response.content)}
+    if not 200 <= response.status_code < 300:
+        raise HttpAdapterError(
+            "http_status",
+            f"Сервер ответил {response.status_code}",
+            status_code=response.status_code,
+            content_type=response.content_type,
+            details=details,
+        )
+    for name in required_headers:
+        if not response.headers.get(name.lower()):
+            raise HttpAdapterError(
+                "contract_violation",
+                f"В ответе нет обязательного заголовка {name}",
+                status_code=response.status_code,
+                content_type=response.content_type,
+                details={**details, "missing_header": name},
             )

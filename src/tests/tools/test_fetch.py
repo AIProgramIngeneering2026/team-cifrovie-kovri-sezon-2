@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -24,7 +24,13 @@ class FakeHttp:
     def __init__(self, routes: Mapping[str, Response | HttpAdapterError]) -> None:
         self.routes: dict[str, Response | HttpAdapterError] = dict(routes)
 
-    async def get(self, url: str, *, max_bytes: int) -> HttpResponse:
+    async def get(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        required_headers: Sequence[str] = (),
+    ) -> HttpResponse:
         route = self.routes.get(url, HttpAdapterError("network_error", "нет маршрута"))
         if isinstance(route, HttpAdapterError):
             raise route
