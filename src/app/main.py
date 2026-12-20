@@ -101,6 +101,7 @@ def create_app(
         app.state.jobs = JobService(uow, registry, queue)
         app.state.default_user_id = settings.default_user_id
 
+        app.state.engine = engine
         recovered = await recover_unfinished(uow, queue.enqueue, settings.max_attempts)
         if recovered:
             logger.info(
