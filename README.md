@@ -72,7 +72,8 @@ uv run pytest    # все тесты одной командой: ядро, API,
 ```
 
 Тесты API поднимают приложение на временной SQLite-базе, созданной миграциями, и сверяют каждый ответ
-с контрактом `docs/api/openapi.yaml`.
+с контрактом `docs/api/openapi.yaml`. С переменной `TEST_DATABASE_URL` те же тесты идут на PostgreSQL
+([docs/operations.md](docs/operations.md)).
 
 Тесты внешней интеграции поднимают локальный fake HTTP-сервис на `127.0.0.1`: он отдаёт успешный ответ
 и нарушения контракта — неверный статус, отсутствующий `Content-Type` и невалидный JSON. Сеть и учётные
@@ -140,18 +141,20 @@ uv run pytest -m integration --no-cov   # только проверки внеш
 
 ## Запуск сервиса
 
-Прототип работает без Docker: хранилище — SQLite, очередь — в процессе приложения (Redis и ARQ подключим позже).
+Хранилище — PostgreSQL, очередь — в процессе приложения (Redis и ARQ подключим позже).
 Аутентификации пока нет — все задания принадлежат одному пользователю.
 
 ```bash
 uv sync                                              # зависимости
+docker compose up -d db                              # PostgreSQL на localhost:5432
 uv run alembic upgrade head                          # создать или обновить схему базы миграциями
 uv run uvicorn app.main:app --app-dir src --reload   # API на http://127.0.0.1:8000
 ```
 
-По умолчанию база — файл `jobs.db` в корне репозитория. Другой адрес задаёт переменная `DATABASE_URL`, например
-`DATABASE_URL=sqlite+aiosqlite:///./data/dev.db`; она нужна и `alembic`, и приложению. Число автоматических
-попыток выполнения задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3).
+Адрес базы задаёт переменная `DATABASE_URL` (по умолчанию `postgresql+asyncpg://jobs:jobs@localhost:5432/jobs`
+— база из `compose.yaml`); она нужна и `alembic`, и приложению. Число автоматических попыток выполнения
+задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3). Миграции, тесты на PostgreSQL и перенос заданий из прежней
+SQLite-базы — [docs/operations.md](docs/operations.md).
 
 Документация API — http://127.0.0.1:8000/docs: Swagger UI показывает контракт из `docs/api/openapi.yaml`.
 Пример:

@@ -21,6 +21,8 @@ def _sync_url() -> str:
     url = make_url(config.get_main_option("sqlalchemy.url") or Settings().database_url)
     if url.drivername == "sqlite+aiosqlite":
         url = url.set(drivername="sqlite")
+    elif url.drivername == "postgresql+asyncpg":
+        url = url.set(drivername="postgresql+psycopg")
     return url.render_as_string(hide_password=False)
 
 
