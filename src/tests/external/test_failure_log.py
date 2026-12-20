@@ -1,62 +1,128 @@
-"""Тест проверки журнала при отказе внешнего сервиса (пractice 7.6)."""
+"""Отказ внешнего сервиса и его след в журнале (практика 7.6).
+
+Сценарий: задание fetch обращается к fake-сервису, который отвечает 503. Тест проверяет цепочку
+событий журнала, связь записей через correlation ID и отсутствие секрета в журнале. Исход
+внешнего вызова виден только в результате задания (API), в журнале его нет — это зафиксировано
+как факт для разбора в docs/failure-analysis.md.
+"""
+
+import json
+import logging
+import traceback
+from collections.abc import Iterator
 
 import pytest
 
-from app.domain.job import Job
 from app.infrastructure.http import HttpxAdapter
+from app.logs import JsonFormatter
+from app.main import create_app
 from app.registry import Registry
+from app.settings import Settings
 from app.tools.fetch import FetchTool
-from tests.external.fake_service import FakeService, run_fake_service
-from tests.fakes import InMemoryTasks, make_job
+from tests.api.conftest import create, wait_status
+from tests.contract import ContractClient
+from tests.external.fake_service import FakeService
 
 pytestmark = pytest.mark.integration
 
+SECRET = "artificial-secret-7f3a9c"
+STATUS_REQUEST_ID = "status-check-1"
 
-def test_failure_log_chain(caplog, fake_service):
-    """Тест цепочки событий при отказе внешнего сервиса.
 
-    Проверяет:
-    - Цепочку событий в журнале: http.request → job.started → job.finished → http.request
-    - Отсутствие artificial secret (данных URL) в журнале
-    - Корректную работу correlation ID
+def field(record: logging.LogRecord, name: str) -> object:
+    return record.__dict__.get(name)
 
-    Сценарий:
-    1. Запрос POST /api/tasks с операцией fetch на URL fake /unavailable
-    2. GET /api/tasks/{id} — получение состояния задания
-    3. Проверка caplog на цепочку событий
-    4. Проверка, что в журнале нет искусственного секрета из URL
-    """
-    with fake_service as service:
-        # Create a job with fetch operation pointing to the unavailable URL
-        job = make_job("fetch", {"urls": [service.url + "/unavailable"]})
 
-        # Run the fetch tool with the fake service
-        adapter = HttpxAdapter(retries=0)
-        dispatcher = Dispatcher(
-            InMemoryTasks(job),
-            Registry([FetchTool()]),
-            adapter,
-            max_attempts=3,
+def dump(record: logging.LogRecord) -> str:
+    """Всё, что запись может вывести в журнал: поля, текст и трасса исключения."""
+    text = json.dumps(record.__dict__, ensure_ascii=False, default=str)
+    text += record.getMessage()
+    if record.exc_info:
+        text += "".join(traceback.format_exception(*record.exc_info))
+    return text
+
+
+@pytest.fixture
+def client(database_url: str) -> Iterator[ContractClient]:
+    """Приложение с настоящим FetchTool и HTTP-адаптером без повторов (отказ не повторяется)."""
+    app = create_app(
+        Settings(database_url=database_url),
+        registry=Registry([FetchTool()]),
+        http=HttpxAdapter(retries=0),
+    )
+    with ContractClient(app) as test_client:
+        yield test_client
+
+
+def test_7_6_external_failure_chain_in_log(
+    client: ContractClient,
+    fake_service: FakeService,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Секрет в строке запроса внешнего адреса: в журнал он попадать не должен.
+    url = f"{fake_service.base_url}/unavailable?token={SECRET}"
+
+    with caplog.at_level(logging.DEBUG):
+        created = create(
+            client, {"name": "отчёт", "type": "fetch", "params": {"urls": [url]}}
+        )
+        task_id = str(created.json()["id"])
+        task = wait_status(client, task_id, "finished")
+        _ = client.get(
+            f"/api/tasks/{task_id}", headers={"X-Request-ID": STATUS_REQUEST_ID}
         )
 
-        # Run the dispatcher to process the job
-        # The job will be picked up by the worker and fetch tool will call the fake service
-        from tests.conftest import run_dispatcher_until_idle
+    create_id = created.headers["X-Request-ID"]
 
-        run_dispatcher_until_idle(dispatcher)
+    # Исход Job и внешнего вызова виден в результате задания (API), а не в журнале.
+    assert task["status"] == "finished"
+    item = task["result"][0]
+    assert item["ok"] is False
+    assert item["status_code"] == 503
+    assert item["error"]["code"] == "http_status"
+    # Внешний сервис получил ровно один запрос: повторов не было.
+    assert fake_service.requests == ["/unavailable"]
 
-        # Check the log chain
-        # The journal should contain:
-        # - http.request with request_id from job creation
-        # - job.started event
-        # - job.finished event (with ok: false, http_status in result)
-        # - Another http.request for state check with different request_id but same job_id
+    # События попытки: ровно «началась» и «завершилась»; кода ошибки внешнего вызова в них нет.
+    job_events = [
+        r
+        for r in caplog.records
+        if field(r, "job_id") == task_id and str(field(r, "event")).startswith("job.")
+    ]
+    assert [field(r, "event") for r in job_events] == ["job.started", "job.finished"]
+    finished = job_events[1]
+    assert field(finished, "outcome") == "finished"
+    assert "error_code" not in finished.__dict__
 
-        # Verify the event chain is present in logs
-        assert "job.started" in caplog.text, "Job started event should be in logs"
-        assert "job.finished" in caplog.text, "Job finished event should be in logs"
+    # Записи фонового выполнения этой Job несут ID запроса создания.
+    background = [
+        r
+        for r in caplog.records
+        if field(r, "job_id") == task_id and field(r, "event") != "http.request"
+    ]
+    assert background
+    assert {field(r, "request_id") for r in background} == {create_id}
 
-        # Verify no artificial secret (job name/id) in the URL is exposed
-        # The journal should not contain the full URL with potential secrets
-        # Check that job-related data is properly masked/anonymized
-        assert "unavailable" not in caplog.text.lower() or "job.finished" in caplog.text
+    # Запрос состояния различим: свой ID, тот же job_id.
+    http_records = {
+        str(field(r, "request_id")): r
+        for r in caplog.records
+        if field(r, "event") == "http.request"
+    }
+    assert create_id != STATUS_REQUEST_ID
+    assert field(http_records[create_id], "job_id") == task_id
+    assert field(http_records[STATUS_REQUEST_ID], "job_id") == task_id
+
+    # Секрет из адреса не попал ни в одну запись (поля, текст, трасса).
+    assert [dump(r) for r in caplog.records if SECRET in dump(r)] == []
+
+    # Безопасный фрагмент для docs/failure-analysis.md: запуск с флагом -s выводит эти строки.
+    fragment = [
+        r
+        for r in caplog.records
+        if field(r, "request_id") in {create_id, STATUS_REQUEST_ID}
+        and field(r, "event") in {"http.request", "job.started", "job.finished"}
+    ]
+    formatter = JsonFormatter()
+    for record in fragment:
+        print(formatter.format(record))

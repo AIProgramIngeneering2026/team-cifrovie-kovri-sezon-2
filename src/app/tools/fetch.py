@@ -13,7 +13,6 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from app.correlation import bind, bind_job, current, reset
 from app.domain.tool import HttpAdapter, HttpAdapterError, Tool, ToolContext
 
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -80,15 +79,11 @@ class FetchTool(Tool[FetchParams, FetchResult]):
     @override
     async def run(self, params: FetchParams, ctx: ToolContext) -> FetchResult:
         # TaskGroup отменяет остальные запросы при отмене задания или ошибке в коде.
-        bind(ctx.request_id or ctx.job_id or "")
-        try:
-            async with asyncio.TaskGroup() as tg:
-                tasks = [
-                    tg.create_task(_fetch_one(ctx.http, str(url))) for url in params.urls
-                ]
-            return FetchResult([t.result() for t in tasks])
-        finally:
-            reset(ctx.token) if hasattr(ctx, "token") else None
+        async with asyncio.TaskGroup() as tg:
+            tasks = [
+                tg.create_task(_fetch_one(ctx.http, str(url))) for url in params.urls
+            ]
+        return FetchResult([t.result() for t in tasks])
 
 
 async def _fetch_one(http: HttpAdapter, url: str) -> FetchItem:
