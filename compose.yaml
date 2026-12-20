@@ -1,6 +1,26 @@
-# Локальный запуск: docs/operations.md. Пароль БД — не секрет: база только для разработки,
-# значения можно переопределить в .env (пример — .env.example).
+# Запуск после клонирования: docker compose up --build -d (README, «Запуск сервиса»).
+# Пароль БД — не секрет: база только для разработки, значения можно переопределить в .env
+# (пример — .env.example); без .env берутся значения по умолчанию ниже.
 services:
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-jobs}:${POSTGRES_PASSWORD:-jobs}@db:5432/${POSTGRES_DB:-jobs}
+      JOB_MAX_ATTEMPTS: ${JOB_MAX_ATTEMPTS:-3}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/tasks/_readiness', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
   db:
     image: postgres:17-alpine
     environment:
