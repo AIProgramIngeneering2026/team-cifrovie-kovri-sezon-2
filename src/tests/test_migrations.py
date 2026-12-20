@@ -6,7 +6,7 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy import create_engine, inspect
 
 from app.infrastructure.db import metadata
-from tests.db import alembic_config
+from tests.db import alembic_config, sync_url
 
 
 def test_migrations_apply_to_empty_database(tmp_path: Path) -> None:
@@ -28,4 +28,14 @@ def test_migrations_apply_to_empty_database(tmp_path: Path) -> None:
     command.downgrade(config, "base")
     with engine.connect() as conn:
         assert "jobs" not in inspect(conn).get_table_names()
+    engine.dispose()
+
+
+def test_7_4_migrated_schema_matches_models_on_configured_database(
+    database_url: str,
+) -> None:
+    """Та же сверка на базе из database_url — PostgreSQL, если задан TEST_DATABASE_URL."""
+    engine = create_engine(sync_url(database_url))
+    with engine.connect() as conn:
+        assert compare_metadata(MigrationContext.configure(conn), metadata) == []
     engine.dispose()

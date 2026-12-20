@@ -24,7 +24,7 @@ from tests.api.conftest import (
     insert_job,
 )
 from tests.contract import ContractClient
-from tests.db import alembic_config
+from tests.db import alembic_config, sync_url
 
 FIXED_NOW = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
 
@@ -44,7 +44,7 @@ def frozen_time(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def count_jobs(database_url: str) -> int:
     """Число строк в таблице jobs — прямо из базы, мимо API."""
-    engine = create_engine(database_url.replace("sqlite+aiosqlite", "sqlite"))
+    engine = create_engine(sync_url(database_url))
     with engine.connect() as conn:
         count = conn.execute(text("SELECT COUNT(*) FROM jobs")).scalar_one()
     engine.dispose()
@@ -153,7 +153,7 @@ def test_api_when_database_created_by_migrations_persists_task(
 
     task_id = create(client, ASLEEP, key="db-check").json()["id"]
 
-    engine = create_engine(database_url.replace("sqlite+aiosqlite", "sqlite"))
+    engine = create_engine(sync_url(database_url))
     with engine.connect() as conn:
         row = conn.execute(
             text("SELECT name, type, idempotency_key FROM jobs WHERE id = :id"),

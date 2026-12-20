@@ -58,3 +58,44 @@ jobs:
       # поэтому общий порог покрытия проверяет предыдущий полный прогон.
       - name: External integration (fake service)
         run: uv run pytest -m integration --no-cov
+
+  # Те же тесты на PostgreSQL — СУБД сервиса (практика 7, пункт 7.4, docs/operations.md).
+  # --no-cov: покрытие проверяет основной прогон на SQLite.
+  postgres:
+    name: postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: jobs
+          POSTGRES_PASSWORD: jobs
+          POSTGRES_DB: jobs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jobs -d jobs_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://jobs:jobs@localhost:5432/jobs_test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Установить Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Установить uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Установить зависимости по uv.lock
+        run: uv sync --locked
+
+      - name: Pytest на PostgreSQL
+        run: uv run pytest --no-cov

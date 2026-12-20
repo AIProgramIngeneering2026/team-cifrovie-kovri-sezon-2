@@ -2,7 +2,8 @@ import os
 from dataclasses import dataclass, field
 from uuid import UUID
 
-DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./jobs.db"
+# Локальный PostgreSQL из compose.yaml; пароль — не секрет, база только для разработки.
+DEFAULT_DATABASE_URL = "postgresql+asyncpg://jobs:jobs@localhost:5432/jobs"
 # Аутентификации пока нет: все задания принадлежат этому пользователю.
 DEFAULT_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 
