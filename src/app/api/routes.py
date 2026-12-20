@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.api.schemas import Task, TaskCreate, TaskPage
+from app.correlation import bind_job
 from app.domain.job import JobStatus
 from app.services.jobs import JobService
 
@@ -51,6 +52,7 @@ async def create_task(
     job, created = await service.create(
         user, idempotency_key, body.name, body.type, body.params
     )
+    bind_job(job.id)
     task = Task.from_job(job).model_dump(mode="json")
     if not created:
         return JSONResponse(task, status_code=200)
@@ -61,20 +63,24 @@ async def create_task(
 
 @router.get("/{task_id}", operation_id="getTask")
 async def get_task(task_id: UUID, service: Service, user: User) -> Task:
+    bind_job(task_id)
     return Task.from_job(await service.get(user, task_id))
 
 
 @router.delete("/{task_id}", operation_id="deleteTask", status_code=204)
 async def delete_task(task_id: UUID, service: Service, user: User) -> Response:
+    bind_job(task_id)
     await service.delete(user, task_id)
     return Response(status_code=204)
 
 
 @router.post("/{task_id}/cancel", operation_id="cancelTask")
 async def cancel_task(task_id: UUID, service: Service, user: User) -> Task:
+    bind_job(task_id)
     return Task.from_job(await service.cancel(user, task_id))
 
 
 @router.post("/{task_id}/retry", operation_id="retryTask")
 async def retry_task(task_id: UUID, service: Service, user: User) -> Task:
+    bind_job(task_id)
     return Task.from_job(await service.retry(user, task_id))

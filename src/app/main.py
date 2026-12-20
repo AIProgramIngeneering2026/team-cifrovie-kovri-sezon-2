@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app import correlation
 from app.api.errors import (
     REQUEST_ID_HEADER,
     register_error_handlers,
@@ -31,6 +33,7 @@ from app.tools.asleep import AsleepTool
 from app.tools.fetch import FetchTool
 
 logger = logging.getLogger(__name__)
+http_logger = logging.getLogger("app.http")
 
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "docs" / "api" / "openapi.yaml"
 
@@ -47,7 +50,10 @@ def default_registry() -> Registry:
 
 
 class RequestIdMiddleware:
-    """X-Request-ID в каждом ответе: из запроса или новый (correlation ID в openapi.yaml)."""
+    """X-Request-ID в каждом ответе и в журнале: из запроса или новый (correlation ID в openapi.yaml).
+
+    По завершении запроса пишет событие http.request — без строки запроса, заголовков и тела.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
         self._app: ASGIApp = app
@@ -59,9 +65,12 @@ class RequestIdMiddleware:
         incoming = dict(scope["headers"]).get(REQUEST_ID_HEADER.lower().encode())
         request_id = incoming.decode("latin-1")[:200] if incoming else str(uuid.uuid4())
         scope.setdefault("state", {})["request_id"] = request_id
+        status = 500
 
         async def send_with_id(message: Message) -> None:
+            nonlocal status
             if message["type"] == "http.response.start":
+                status = cast(int, message["status"])
                 headers = [
                     (k, v)
                     for k, v in message.get("headers", [])
@@ -73,7 +82,24 @@ class RequestIdMiddleware:
                 message["headers"] = headers
             await send(message)
 
-        await self._app(scope, receive, send_with_id)
+        token = correlation.bind(request_id)
+        started = time.monotonic()
+        try:
+            await self._app(scope, receive, send_with_id)
+        finally:
+            bound = correlation.current()
+            http_logger.info(
+                "HTTP-запрос обработан",
+                extra={
+                    "event": "http.request",
+                    "method": scope["method"],
+                    "path": scope["path"],
+                    "status": status,
+                    "duration_ms": round((time.monotonic() - started) * 1000),
+                    "job_id": bound.job_id if bound is not None else None,
+                },
+            )
+            correlation.reset(token)
 
 
 def create_app(
@@ -84,6 +110,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     registry = registry or default_registry()
+    correlation.install()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

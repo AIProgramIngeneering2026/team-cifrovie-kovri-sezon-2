@@ -88,7 +88,8 @@ metadata = Base.metadata
 
 
 def create_engine(url: str) -> AsyncEngine:
-    engine = create_async_engine(url)
+    # Значения параметров SQL — данные пользователя: в текст ошибок и в журнал не попадают.
+    engine = create_async_engine(url, hide_parameters=True)
     if engine.dialect.name == "sqlite":
         _configure_sqlite(engine)
     return engine
