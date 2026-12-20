@@ -25,6 +25,7 @@ from app.domain.tool import HttpAdapter
 from app.infrastructure.db import create_engine
 from app.infrastructure.http import HttpxAdapter
 from app.infrastructure.queue import InProcessQueue
+from app.logs import configure_logging
 from app.registry import Registry
 from app.repositories.sql import SqlUnitOfWork
 from app.services.jobs import JobService, WorkerTasks, recover_unfinished
@@ -111,6 +112,7 @@ def create_app(
     settings = settings or Settings()
     registry = registry or default_registry()
     correlation.install()
+    configure_logging()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -128,6 +130,7 @@ def create_app(
         app.state.jobs = JobService(uow, registry, queue)
         app.state.default_user_id = settings.default_user_id
 
+        app.state.engine = engine
         recovered = await recover_unfinished(uow, queue.enqueue, settings.max_attempts)
         if recovered:
             logger.info(
