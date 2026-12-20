@@ -23,6 +23,7 @@ from app.domain.tool import HttpAdapter
 from app.infrastructure.db import create_engine
 from app.infrastructure.http import HttpxAdapter
 from app.infrastructure.queue import InProcessQueue
+from app.logs import configure_logging
 from app.registry import Registry
 from app.repositories.sql import SqlUnitOfWork
 from app.services.jobs import JobService, WorkerTasks, recover_unfinished
@@ -84,6 +85,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     registry = registry or default_registry()
+    configure_logging()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
