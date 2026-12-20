@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.harness
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.coverage*
+htmlcov
+*.db
+*.db-*
+.env
+.env.*

@@ -142,19 +142,56 @@ uv run pytest -m integration --no-cov   # только проверки внеш
 ## Запуск сервиса
 
 Хранилище — PostgreSQL, очередь — в процессе приложения (Redis и ARQ подключим позже).
-Аутентификации пока нет — все задания принадлежат одному пользователю.
+Аутентификации пока нет — все задания принадлежат одному пользователю. Нужны только Docker и Docker
+Compose: личные токены и учётные данные не нужны.
 
 ```bash
-uv sync                                              # зависимости
-docker compose up -d db                              # PostgreSQL на localhost:5432
+git clone https://github.com/AIProgramIngeneering2026/team-cifrovie-kovri-sezon-2.git
+cd team-cifrovie-kovri-sezon-2
+docker compose up --build -d        # PostgreSQL + API: миграции применяются при старте приложения
+```
+
+Команда ждать не обязана: Compose запускает `app`, когда `db` готова, а `app` при старте сам применяет
+миграции. Настройки — в `.env` (пример без секретов — [.env.example](.env.example)); без `.env` берутся
+те же значения по умолчанию. Если порты 8000 или 5432 заняты, задайте `APP_PORT` или `POSTGRES_PORT`.
+
+**Проверка готовности.**
+
+```bash
+docker compose ps                                   # app и db — healthy
+curl -i http://localhost:8000/api/tasks/_readiness  # 200 {"status":"ready"}: БД доступна, задания принимаются
+curl -i http://localhost:8000/api/tasks/_liveness   # 200 {"status":"ok"}: процесс жив, от БД не зависит
+docker compose logs -f app                          # журнал — JSON по строке (docs/logging.md)
+```
+
+**Тесты.** Тестам Docker не нужен: они поднимают приложение на временных SQLite-базах. Те же тесты на
+PostgreSQL из Compose — [docs/operations.md](docs/operations.md), «Тесты на PostgreSQL».
+
+```bash
+uv sync
+uv run pytest
+```
+
+**Остановка.**
+
+```bash
+docker compose down        # остановить и удалить контейнеры; данные остаются в томе pgdata
+docker compose down -v     # то же и удалить данные базы
+```
+
+**Без Docker для API** (разработка с `--reload`): база — из Compose, приложение — локально.
+
+```bash
+uv sync
+docker compose up -d db                              # только PostgreSQL на localhost:5432
 uv run alembic upgrade head                          # создать или обновить схему базы миграциями
 uv run uvicorn app.main:app --app-dir src --reload   # API на http://127.0.0.1:8000
 ```
 
 Адрес базы задаёт переменная `DATABASE_URL` (по умолчанию `postgresql+asyncpg://jobs:jobs@localhost:5432/jobs`
 — база из `compose.yaml`); она нужна и `alembic`, и приложению. Число автоматических попыток выполнения
-задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3). Миграции, тесты на PostgreSQL и перенос заданий из прежней
-SQLite-базы — [docs/operations.md](docs/operations.md).
+задания — `JOB_MAX_ATTEMPTS` (по умолчанию 3), уровень журнала — `LOG_LEVEL`. Миграции, тесты на
+PostgreSQL и перенос заданий из прежней SQLite-базы — [docs/operations.md](docs/operations.md).
 
 Документация API — http://127.0.0.1:8000/docs: Swagger UI показывает контракт из `docs/api/openapi.yaml`.
 Пример:
