@@ -4,7 +4,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
 
 from app.api.schemas import Task, TaskCreate, TaskPage
 from app.domain.job import JobStatus
@@ -61,6 +60,43 @@ async def create_task(
     )
 
 
+@router.get("/_liveness", operation_id="liveness", include_in_schema=False)
+async def liveness(request: Request) -> JSONResponse:
+    """liveness-check: всегда готов, не зависит от состояния БД.
+
+    Возвращает:
+        - 200 {"status": "ok"} — сервис жив
+    """
+    return JSONResponse({"status": "ok", "message": "service is alive"})
+
+
+@router.get("/_readiness", operation_id="readiness", include_in_schema=False)
+async def readiness(request: Request) -> JSONResponse:
+    """readiness-check: готовность к приёму работы.
+
+    Проверяет доступность базы данных.
+
+    Возвращает:
+        - 200 {"status": "ready"} — БД доступна, сервис готов к работе
+        - 503 {"status": "not_ready"} — БД недоступна (выброшена любая ошибка)
+    """
+    engine = getattr(request.app.state, "engine", None)
+    if engine is None:
+        return JSONResponse(
+            {"status": "not_ready", "message": "engine not initialized"},
+            status_code=503,
+        )
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))
+        return JSONResponse({"status": "ready", "message": "service is ready"})
+    except Exception:
+        return JSONResponse(
+            {"status": "not_ready", "message": "database is unavailable"},
+            status_code=503,
+        )
+
+
 @router.get("/{task_id}", operation_id="getTask")
 async def get_task(task_id: UUID, service: Service, user: User) -> Task:
     return Task.from_job(await service.get(user, task_id))
@@ -80,29 +116,3 @@ async def cancel_task(task_id: UUID, service: Service, user: User) -> Task:
 @router.post("/{task_id}/retry", operation_id="retryTask")
 async def retry_task(task_id: UUID, service: Service, user: User) -> Task:
     return Task.from_job(await service.retry(user, task_id))
-
-
-@router.get("/_liveness", operation_id="liveness", include_in_schema=False)
-async def liveness(request: Request) -> JSONResponse:
-    """liveness-check: всегда готов, не зависит от БД."""
-    return JSONResponse({"status": "ok", "message": "service is alive"})
-
-
-@router.get("/_readiness", operation_id="readiness", include_in_schema=False)
-async def readiness(request: Request) -> JSONResponse:
-    """readiness-check: готовность к приёму работы. Обязательная БД — must be available."""
-    engine = getattr(request.app.state, "engine", None)
-    if engine is None:
-        return JSONResponse(
-            {"status": "not_ready", "message": "engine not initialized"},
-            status_code=503,
-        )
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("SELECT 1"))
-        return JSONResponse({"status": "ready", "message": "service is ready"})
-    except OperationalError:
-        return JSONResponse(
-            {"status": "not_ready", "message": "database is unavailable"},
-            status_code=503,
-        )
