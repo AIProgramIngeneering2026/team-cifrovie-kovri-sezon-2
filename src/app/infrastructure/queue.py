@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
+from app import correlation
 from app.dispatcher import RetryAttempt
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,9 @@ class InProcessQueue:
         self._running: dict[UUID, set[asyncio.Task[None]]] = {}
 
     async def enqueue(self, job_id: UUID, attempt: int = 1, delay: float = 0.0) -> None:
-        task = asyncio.create_task(self._run(job_id, attempt, delay))
+        # Correlation ID запроса, поставившего задание, едет вместе с сообщением (openapi.yaml).
+        request_id = correlation.current_request_id()
+        task = asyncio.create_task(self._run(job_id, attempt, delay, request_id))
         tasks = self._running.setdefault(job_id, set())
         tasks.add(task)
         task.add_done_callback(lambda t: self._forget(job_id, t))
@@ -52,7 +55,10 @@ class InProcessQueue:
             if not tasks:
                 del self._running[job_id]
 
-    async def _run(self, job_id: UUID, attempt: int, delay: float) -> None:
+    async def _run(
+        self, job_id: UUID, attempt: int, delay: float, request_id: str | None
+    ) -> None:
+        _ = correlation.bind(request_id)  # контекст задачи — свой, сбрасывать не нужно
         if delay > 0:
             await asyncio.sleep(delay)
         while True:
