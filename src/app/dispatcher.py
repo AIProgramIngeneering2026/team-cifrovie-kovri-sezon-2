@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -86,7 +87,7 @@ class Dispatcher:
         """Обработать сообщение очереди; attempt — номер попытки ARQ, начиная с 1.
 
         asyncio.CancelledError (отмена задания) не перехватывается: статус cancelled
-        уже записан до прерывания (ADR-0002).
+        уже записан до прерывания (ADR-0002). События попытки — docs/logging.md.
         """
         if attempt > self._max_attempts:
             # Предыдущая попытка не вернулась: воркер упал во время выполнения.
@@ -96,15 +97,40 @@ class Dispatcher:
                 "worker_lost",
                 "Воркер аварийно завершился, попытки исчерпаны",
             )
+            _job_event(
+                logging.WARNING,
+                "job.failed",
+                "Попытки задания исчерпаны: воркер не вернулся",
+                job_id,
+                None,
+                attempt,
+                outcome="failed",
+                error_code="worker_lost",
+            )
             return
 
         job = await self._tasks.start(job_id, attempt, self._attempt_lease())
         if job is None:
-            logger.info(
-                "job %s: не запускается — статус не допускает выполнения", job_id
+            _job_event(
+                logging.INFO,
+                "job.skipped",
+                "Попытка не начата: статус задания не допускает выполнения",
+                job_id,
+                None,
+                attempt,
             )
             return
 
+        events = _AttemptEvents(job_id, job.type, attempt)
+        events.started()
+        try:
+            await self._run(job, attempt, events)
+        except asyncio.CancelledError:
+            events.cancelled()
+            raise
+
+    async def _run(self, job: JobToRun, attempt: int, events: _AttemptEvents) -> None:
+        job_id = job.id
         try:
             tool = self._registry.get(job.type)
         except UnknownToolError as exc:
@@ -115,6 +141,7 @@ class Dispatcher:
                 "Тип операции не поддерживается",
                 {"type": job.type},
             )
+            events.failed(exc.code)
             return
 
         try:
@@ -128,6 +155,7 @@ class Dispatcher:
                 "Сохранённые параметры не подходят под схему",
                 {"fields": fields},
             )
+            events.failed("invalid_params")
             return
 
         ctx = _RunContext(job_id=job_id, attempt=attempt, http=self._http)
@@ -136,7 +164,7 @@ class Dispatcher:
                 result: BaseModel = await tool.run(params, ctx)
         except TimeoutError:
             if attempt < self._max_attempts:
-                logger.warning("job %s: таймаут попытки %s, повтор", job_id, attempt)
+                events.retry("timeout")
                 # Tool уже прерван — следующую попытку не нужно ждать до конца срока.
                 await self._release(job_id, job.attempt)
                 raise RetryAttempt from None
@@ -146,15 +174,18 @@ class Dispatcher:
                 "timeout",
                 "Превышено время выполнения, попытки исчерпаны",
             )
+            events.failed("timeout")
             return
         except ToolError as exc:
             await self._tasks.fail(job_id, exc.to_dict(), job.attempt)
+            events.failed(exc.code)
             return
         except Exception:
             logger.exception("job %s: непредвиденная ошибка Tool %s", job_id, job.type)
             await self._fail(
                 job_id, job.attempt, "internal_error", "Внутренняя ошибка исполнителя"
             )
+            events.failed("internal_error")
             return
 
         try:
@@ -164,8 +195,10 @@ class Dispatcher:
         except Exception:
             # Итог не записан (например, БД недоступна): очередь повторит попытку, а Tool
             # уже не работает — срок попытки освобождаем, если хранилище это позволит.
+            events.retry("result_not_saved")
             await self._release(job_id, job.attempt)
             raise
+        events.finished()
 
     async def _release(self, job_id: str, attempt: int) -> None:
         try:
@@ -193,3 +226,96 @@ class Dispatcher:
     ) -> None:
         error = ToolError(code, message, dict(details or {})).to_dict()
         await self._tasks.fail(job_id, error, attempt)
+
+
+def _job_event(
+    level: int,
+    event: str,
+    message: str,
+    job_id: str,
+    operation: str | None,
+    attempt: int,
+    **fields: object,
+) -> None:
+    logger.log(
+        level,
+        message,
+        extra={
+            "event": event,
+            "job_id": job_id,
+            "operation": operation,
+            "attempt": attempt,
+            **fields,
+        },
+    )
+
+
+class _AttemptEvents:
+    """События одной начатой попытки: job.started и ровно одно событие завершения."""
+
+    def __init__(self, job_id: str, operation: str, attempt: int) -> None:
+        self._job_id: str = job_id
+        self._operation: str = operation
+        self._attempt: int = attempt
+        self._started_at: float = time.monotonic()
+
+    def started(self) -> None:
+        self._emit(logging.INFO, "job.started", "Попытка задания начата")
+
+    def finished(self) -> None:
+        self._end(
+            logging.INFO,
+            "job.finished",
+            "Попытка задания завершена успешно",
+            "finished",
+        )
+
+    def failed(self, error_code: str) -> None:
+        self._end(
+            logging.WARNING,
+            "job.failed",
+            "Задание завершилось отказом",
+            "failed",
+            error_code,
+        )
+
+    def retry(self, error_code: str) -> None:
+        self._end(
+            logging.WARNING,
+            "job.retry",
+            "Попытка не дала итога, будет повтор",
+            "retry",
+            error_code,
+        )
+
+    def cancelled(self) -> None:
+        self._end(
+            logging.INFO, "job.cancelled", "Выполнение прервано отменой", "cancelled"
+        )
+
+    def _end(
+        self,
+        level: int,
+        event: str,
+        message: str,
+        outcome: str,
+        error_code: str | None = None,
+    ) -> None:
+        fields: dict[str, object] = {
+            "outcome": outcome,
+            "duration_ms": round((time.monotonic() - self._started_at) * 1000),
+        }
+        if error_code is not None:
+            fields["error_code"] = error_code
+        self._emit(level, event, message, **fields)
+
+    def _emit(self, level: int, event: str, message: str, **fields: object) -> None:
+        _job_event(
+            level,
+            event,
+            message,
+            self._job_id,
+            self._operation,
+            self._attempt,
+            **fields,
+        )
