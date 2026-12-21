@@ -61,3 +61,33 @@
 {"ts": "2026-12-20T10:15:30.120+00:00", "level": "INFO", "logger": "app.dispatcher", "event": "job.started", "message": "Попытка задания начата", "job_id": "4f0c…", "operation": "asleep", "attempt": 1}
 {"ts": "2026-12-20T10:15:31.125+00:00", "level": "INFO", "logger": "app.dispatcher", "event": "job.finished", "message": "Попытка задания завершена успешно", "job_id": "4f0c…", "operation": "asleep", "attempt": 1, "outcome": "finished", "duration_ms": 1005}
 ```
+
+## События предложений агента
+
+События пишет `ProposalService` (`app.services.proposals`) — сценарий «агент предлагает, оператор
+решает» ([proposal-contract.md](proposal-contract.md)). У каждой записи — `request_id` своего
+HTTP-запроса: запрос анализа и решение оператора — разные запросы, поэтому correlation ID у них разные,
+а `job_id` и `proposal_id` общие.
+
+| Событие             | Уровень | Когда                                                        | Поля события                                                      |
+| ------------------- | ------- | ------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `proposal.created`  | INFO    | Ответ агента прошёл проверку, предложение сохранено          | `job_id`, `proposal_id`, `attempt`, `action`, `confidence`        |
+| `proposal.rejected` | WARNING | Агент не ответил вовремя или ответ не прошёл проверку        | `job_id`, `attempt`, `error_code`, `reason`, `fields`             |
+| `proposal.decided`  | INFO    | Решение оператора сохранено впервые (повтор того же решения не пишется) | `job_id`, `proposal_id`, `attempt`, `choice`           |
+
+`reason` в `proposal.rejected` — машинный код причины: `timeout`, `agent_error`, `invalid_schema`,
+`forbidden_field` (агент пытался записать решение оператора или статус Job), `unknown_action`,
+`confidence_out_of_range`, `empty_reason`, `invalid_evidence`, `unknown_evidence_field`,
+`evidence_mismatch` (выдуманный факт). `fields` — только имена полей ответа (`evidence[0].value`), без
+значений.
+
+Не пишутся: контекст, переданный агенту, обоснование и `evidence` агента, комментарий оператора, URL
+и тела ответов `fetch`.
+
+Пример: отказ проверки, затем анализ и решение.
+
+```json
+{"level": "WARNING", "logger": "app.services.proposals", "event": "proposal.rejected", "message": "Ответ агента отклонён", "request_id": "analysis-rejected", "job_id": "9c80…", "attempt": 1, "error_code": "proposal_invalid_response", "reason": "evidence_mismatch", "fields": ["evidence[0].value"]}
+{"level": "INFO", "logger": "app.services.proposals", "event": "proposal.created", "message": "Предложение агента сохранено", "request_id": "demo-analysis", "job_id": "9c80…", "proposal_id": "b514…", "attempt": 1, "action": "check_upstream_service", "confidence": 0.85}
+{"level": "INFO", "logger": "app.services.proposals", "event": "proposal.decided", "message": "Решение оператора сохранено", "request_id": "demo-decision", "job_id": "9c80…", "proposal_id": "b514…", "attempt": 1, "choice": "accept"}
+```
