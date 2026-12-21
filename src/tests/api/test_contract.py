@@ -6,7 +6,8 @@ from app.main import create_app, load_contract
 
 type Json = Any  # pyright: ignore[reportExplicitAny]
 
-# Операции контракта, которые пока не реализованы: аутентификация, расписания, health check.
+# Операции контракта, которые пока не реализованы: аутентификация, расписания, health check,
+# предложения агента и решения оператора (контракт подготовлен в практике 8.2).
 NOT_IMPLEMENTED = {
     "requestOtp",
     "validateOtp",
@@ -18,6 +19,9 @@ NOT_IMPLEMENTED = {
     "pauseSchedule",
     "resumeSchedule",
     "healthCheck",
+    "requestTaskProposal",
+    "getTaskProposal",
+    "decideProposal",
 }
 METHODS = {"get", "post", "put", "patch", "delete"}
 

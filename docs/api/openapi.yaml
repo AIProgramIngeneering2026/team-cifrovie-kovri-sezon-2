@@ -10,6 +10,7 @@ info:
     [requirements.md](../requirements.md) — сценарии и критерии приёмки,
     [job-lifecycle.md](../job-lifecycle.md) — состояния и переходы задания,
     [tool-contract.md](../tool-contract.md) — исполнители и их параметры,
+    [proposal-contract.md](../proposal-contract.md) — предложение агента и решение оператора,
     [architecture.md](../architecture.md) — компоненты,
     [ADR](../adr/) — принятые решения.
 
@@ -56,15 +57,21 @@ info:
     | 401 | `unauthorized` | Нет учётных данных, токен истёк, API-ключ неизвестен или отозван |
     | 401 | `otp_invalid`, `otp_expired` | Неверный или просроченный OTP-код |
     | 404 | `not_found` | Ресурса нет, он удалён или принадлежит другому пользователю — эти случаи не различаются |
+    | 404 | `proposal_not_found` | У видимого задания ещё нет предложения для этой попытки |
     | 409 | `invalid_transition` | Действие недопустимо в текущем статусе задания (cancel, retry) |
     | 409 | `task_active` | Удаление задания в статусе `created` или `running` |
     | 409 | `idempotency_key_used` | Ключ идемпотентности принадлежит удалённому заданию |
+    | 409 | `task_not_finished` | Анализ запрошен для задания не в `finished`/`failed` |
+    | 409 | `proposal_already_decided` | Попытка изменить уже сохранённое решение оператора |
     | 422 | `idempotency_key_mismatch` | Ключ идемпотентности уже использован с другим телом запроса |
+    | 422 | `unsupported_operation` | Анализ запрошен для операции, кроме `fetch` |
     | 409 | `schedule_invalid_state` | Действие недопустимо в текущем статусе расписания |
     | 422 | `validation_error` | Тело, параметры пути или запроса, заголовки не прошли проверку |
     | 405 | `method_not_allowed` | Метод не поддерживается для этого адреса |
     | 500 | `internal_error` | Непредвиденная ошибка сервера; подробности только в логах |
+    | 502 | `proposal_invalid_response` | Ответ агента не прошёл проверку контракта предложения |
     | 503 | `service_unavailable` | Недоступна PostgreSQL или Redis |
+    | 504 | `proposal_timeout` | Истекло время ожидания ответа агента |
 
     ## Correlation ID
 
@@ -121,6 +128,11 @@ tags:
     description: |
       Расписания: однократный или периодический (cron) запуск задания. При срабатывании расписания
       создаётся обычное задание, которое проходит тот же путь через очередь и воркер.
+  - name: proposals
+    description: |
+      Предложения агента по завершённому `fetch` и решения оператора. Агент только советует,
+      решение принимает человек; сценарий не меняет Job и не выполняет внешних действий.
+      Подробно — в [proposal-contract.md](../proposal-contract.md).
   - name: health
     description: Проверка работоспособности сервиса.
 
@@ -751,6 +763,258 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  # ---------------------------------------------------------------- proposals
+
+  /api/tasks/{task_id}/proposal:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [proposals]
+      operationId: requestTaskProposal
+      summary: Запросить анализ завершённого задания
+      description: |
+        Запускает mock-агента для завершённой попытки `fetch` и сохраняет проверенное предложение
+        со статусом `pending_decision` («ожидает решения»). Успешный `finished` и ошибочный
+        `failed` Job подходят; `created`, `running` и `cancelled` отклоняются до вызова агента
+        (`409 task_not_finished`), задание другого типа — `422 unsupported_operation`. Чужое,
+        удалённое или несуществующее задание — `404 not_found`. Тело запроса не требуется.
+
+        Для одной завершённой попытки (`task_id + attempt`) хранится одно предложение: повторный
+        запрос возвращает `200` с тем же `id` и содержанием, а при двух одновременных запросах
+        оба клиента получают сохранённый объект. Ошибка или таймаут агента не сохраняют
+        предложение; анализ можно повторить. Job, его статус, результат и ошибка не меняются,
+        внешние запросы не выполняются. Контракт входа/выхода агента —
+        [proposal-contract.md](../proposal-contract.md).
+      responses:
+        '201':
+          description: Предложение создано и ожидает решения оператора.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+              example:
+                id: 9b2c1d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                attempt: 1
+                status: pending_decision
+                action: check_upstream_service
+                reason: Второй URL ответил 503. Перед повтором проверьте доступность внешнего сервиса.
+                evidence:
+                  - field: result[1].ok
+                    value: false
+                  - field: result[1].status_code
+                    value: 503
+                  - field: result[1].error_code
+                    value: http_status
+                confidence: 0.9
+                created_at: '2026-11-15T10:01:00Z'
+                decision: null
+        '200':
+          description: Предложение для этой попытки уже есть — возвращено сохранённое.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/TaskNotFinished'
+        '422':
+          $ref: '#/components/responses/UnsupportedOperation'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/ProposalInvalidResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/ProposalTimeout'
+
+    get:
+      tags: [proposals]
+      operationId: getTaskProposal
+      summary: Прочитать предложение и решение по заданию
+      description: |
+        Возвращает предложение и решение оператора по ID задания. По умолчанию — для текущей
+        попытки задания; query `attempt` позволяет прочитать конкретную попытку. Операция только
+        читает БД: агент не вызывается, предложение не создаётся. Задание, чужое или удалённое,
+        неразличимо — `404 not_found`; если задание видно, но предложения для попытки ещё нет —
+        `404 proposal_not_found`.
+      parameters:
+        - name: attempt
+          in: query
+          required: false
+          description: Сквозной номер попытки задания (`Job.attempt`); по умолчанию — текущая попытка.
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Предложение и, если оно уже принято, решение оператора.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+              examples:
+                pending:
+                  summary: Предложение ожидает решения
+                  value:
+                    id: 9b2c1d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                    attempt: 1
+                    status: pending_decision
+                    action: check_upstream_service
+                    reason: Второй URL ответил 503. Перед повтором проверьте доступность внешнего сервиса.
+                    evidence:
+                      - field: result[1].ok
+                        value: false
+                      - field: result[1].status_code
+                        value: 503
+                      - field: result[1].error_code
+                        value: http_status
+                    confidence: 0.9
+                    created_at: '2026-11-15T10:01:00Z'
+                    decision: null
+                accepted:
+                  summary: Решение принято оператором
+                  value:
+                    id: 9b2c1d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                    attempt: 1
+                    status: accepted
+                    action: check_upstream_service
+                    reason: Второй URL ответил 503. Перед повтором проверьте доступность внешнего сервиса.
+                    evidence:
+                      - field: result[1].ok
+                        value: false
+                      - field: result[1].status_code
+                        value: 503
+                      - field: result[1].error_code
+                        value: http_status
+                    confidence: 0.9
+                    created_at: '2026-11-15T10:01:00Z'
+                    decision:
+                      choice: accept
+                      comment: Сверю с журналом провайдера
+                      decided_at: '2026-11-15T12:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: |
+            Задание не найдено, чужое или удалено (`not_found`) либо у видимого задания нет
+            предложения для запрошенной (или текущей) попытки (`proposal_not_found`).
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                task_not_found:
+                  value:
+                    error:
+                      code: not_found
+                      message: Задание не найдено
+                      details:
+                        task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                proposal_not_found:
+                  value:
+                    error:
+                      code: proposal_not_found
+                      message: Для этой попытки задания предложение ещё не создано
+                      details:
+                        task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                        attempt: 1
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/proposals/{proposal_id}/decision:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      tags: [proposals]
+      operationId: decideProposal
+      summary: Записать решение оператора
+      description: |
+        Оператор принимает (`accept`) или отклоняет (`reject`) предложение и обязательно объясняет
+        выбор непустым комментарием. Сервер сохраняет решение, комментарий и время `decided_at` в
+        UTC. Первое сохранённое решение окончательно: повтор с тем же выбором и комментарием
+        возвращает `200` с прежними данными и временем; другой выбор или комментарий даёт
+        `409 proposal_already_decided`. Два одновременных противоположных решения — одно
+        сохраняется, второй запрос получает `409`; при чтении виден победитель.
+
+        Пока предложения нет, принять решение нельзя: неизвестный/чужой `proposal_id` или
+        удалённое задание — `404 not_found`. Решение хранится отдельно от ответа агента. Принятие
+        только фиксирует согласие: предложенное действие не выполняется, Job не перезапускается,
+        его `status`, `result`, `error` не меняются, внешние вызовы не выполняются.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProposalDecisionRequest'
+            example:
+              choice: accept
+              comment: Сверю с журналом провайдера
+      responses:
+        '200':
+          description: Решение сохранено (или повторено без изменений).
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proposal'
+              example:
+                id: 9b2c1d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                attempt: 1
+                status: accepted
+                action: check_upstream_service
+                reason: Второй URL ответил 503. Перед повтором проверьте доступность внешнего сервиса.
+                evidence:
+                  - field: result[1].ok
+                    value: false
+                  - field: result[1].status_code
+                    value: 503
+                  - field: result[1].error_code
+                    value: http_status
+                confidence: 0.9
+                created_at: '2026-11-15T10:01:00Z'
+                decision:
+                  choice: accept
+                  comment: Сверю с журналом провайдера
+                  decided_at: '2026-11-15T12:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ProposalAlreadyDecided'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   # ---------------------------------------------------------------- schedules
 
   /api/schedules:
@@ -1099,6 +1363,14 @@ components:
       schema:
         type: string
         format: uuid
+    ProposalId:
+      name: proposal_id
+      in: path
+      required: true
+      description: Идентификатор предложения агента.
+      schema:
+        type: string
+        format: uuid
     ScheduleId:
       name: schedule_id
       in: path
@@ -1190,6 +1462,96 @@ components:
                 schedule_id: 4e5f6a7b-8c9d-4e0f-a1b2-c3d4e5f6a7b8
                 status: paused
                 action: pause
+    TaskNotFinished:
+      description: |
+        Анализ запрошен для задания в статусе `created`, `running` или `cancelled`. Агент не
+        вызывался, статус задания не изменился.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: task_not_finished
+              message: Анализ доступен только для завершённой попытки задания
+              details:
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                status: running
+    UnsupportedOperation:
+      description: |
+        Анализ предложения поддержан только для операции `fetch`. Агент не вызывался.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: unsupported_operation
+              message: Анализ предложения поддержан только для операции fetch
+              details:
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                type: asleep
+    ProposalInvalidResponse:
+      description: |
+        Ответ mock-агента не прошёл проверку контракта: схема, закрытый перечень действий,
+        непустое обоснование, диапазон `confidence` или совпадение `evidence` с входным
+        контекстом. Лишние поля, включая решение оператора или статус Job, отклоняются.
+        Предложение не сохранено, Job не изменился; анализ можно повторить.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: proposal_invalid_response
+              message: Ответ агента не прошёл проверку предложения
+              details:
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                attempt: 1
+    ProposalTimeout:
+      description: |
+        Истекло время ожидания ответа mock-агента. Предложение не сохранено, Job не изменился;
+        анализ можно повторить.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: proposal_timeout
+              message: Агент не ответил вовремя
+              details:
+                task_id: 7d3f2a10-5b8c-4e6f-9a1d-2c4b6e8f0a12
+                attempt: 1
+    ProposalAlreadyDecided:
+      description: |
+        Для предложения уже сохранено окончательное решение с другим выбором или другим
+        комментарием. Сохранённое решение не меняется; повторите чтение предложения.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: proposal_already_decided
+              message: Решение по предложению уже принято
+              details:
+                proposal_id: 9b2c1d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
     ValidationError:
       description: |
         Запрос не прошёл проверку. `details.fields` перечисляет все нарушения: какое поле, где оно
@@ -1272,6 +1634,11 @@ components:
                 - `validation_error` — `fields: FieldError[]`;
                 - `invalid_transition` — `task_id`, `status`, `action`;
                 - `task_active` — `task_id`, `status`;
+                - `task_not_finished` — `task_id`, `status`;
+                - `unsupported_operation` — `task_id`, `type`;
+                - `proposal_not_found` — `task_id`, `attempt`;
+                - `proposal_invalid_response`, `proposal_timeout` — `task_id`, `attempt`;
+                - `proposal_already_decided` — `proposal_id`;
                 - `schedule_invalid_state` — `schedule_id`, `status`, `action`;
                 - `idempotency_key_used`, `idempotency_key_mismatch` — `idempotency_key`;
                 - `not_found` — идентификатор запрошенного ресурса;
@@ -1296,10 +1663,16 @@ components:
         - idempotency_key_used
         - idempotency_key_mismatch
         - schedule_invalid_state
+        - task_not_finished
+        - proposal_already_decided
+        - unsupported_operation
+        - proposal_not_found
         - validation_error
         - method_not_allowed
         - internal_error
+        - proposal_invalid_response
         - service_unavailable
+        - proposal_timeout
 
     FieldError:
       type: object
@@ -1748,6 +2121,145 @@ components:
         links:
           type: integer
           description: Число ссылок `<a href>`.
+
+    # ------------------------------------------------------------ proposals
+
+    ProposalStatus:
+      type: string
+      description: |
+        - `pending_decision` — предложение сохранено и ждёт решения оператора;
+        - `accepted` — оператор принял предложение;
+        - `rejected` — оператор отклонил предложение.
+      enum: [pending_decision, accepted, rejected]
+
+    ProposalAction:
+      type: string
+      description: |
+        Закрытый перечень рекомендаций mock-агента для завершённой попытки `fetch`
+        ([proposal-contract.md](../proposal-contract.md)):
+        - `retry_failed_urls` — повторить запрос только к URL с временной ошибкой;
+        - `check_upstream_service` — проверить доступность внешнего сервиса;
+        - `check_response_contract` — проверить контракт ответа внешнего API;
+        - `manual_review` — разобрать результат или ошибку вручную;
+        - `no_action` — вмешательство не требуется.
+      enum:
+        - retry_failed_urls
+        - check_upstream_service
+        - check_response_contract
+        - manual_review
+        - no_action
+
+    ProposalEvidence:
+      type: object
+      description: |
+        Один факт из разрешённого входного контекста агента: путь к полю и строго совпадающее
+        скалярное значение. Неизвестный путь и нескалярное значение отклоняются.
+      required: [field, value]
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          minLength: 1
+          description: Путь к полю контекста, например `result[1].status_code` или `error.code`.
+          example: result[1].status_code
+        value:
+          description: Скалярное JSON-значение (строка, число или логическое), равное значению поля.
+          oneOf:
+            - type: string
+            - type: number
+            - type: boolean
+
+    ProposalDecisionChoice:
+      type: string
+      description: Решение оператора — принять или отклонить предложение.
+      enum: [accept, reject]
+
+    Proposal:
+      type: object
+      description: |
+        Предложение mock-агента по завершённой попытке `fetch` и решение оператора. Агент только
+        советует; принятие не меняет Job и не выполняет внешних действий.
+      required:
+        - id
+        - task_id
+        - attempt
+        - status
+        - action
+        - reason
+        - evidence
+        - confidence
+        - created_at
+        - decision
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        task_id:
+          type: string
+          format: uuid
+        attempt:
+          type: integer
+          minimum: 1
+          description: Сквозной номер завершённой попытки задания (`Job.attempt`).
+        status:
+          $ref: '#/components/schemas/ProposalStatus'
+        action:
+          $ref: '#/components/schemas/ProposalAction'
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Обоснование совета; непустое после удаления пробелов по краям.
+        evidence:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/ProposalEvidence'
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        created_at:
+          type: string
+          format: date-time
+        decision:
+          type: object
+          nullable: true
+          description: |
+            Окончательное решение оператора; `null`, пока статус `pending_decision`. Хранится
+            отдельно от ответа агента.
+          required: [choice, comment, decided_at]
+          additionalProperties: false
+          properties:
+            choice:
+              $ref: '#/components/schemas/ProposalDecisionChoice'
+            comment:
+              type: string
+              minLength: 1
+              maxLength: 2000
+              description: Обязательное обоснование решения; непустое после удаления пробелов по краям.
+            decided_at:
+              type: string
+              format: date-time
+              description: Время сохранения решения по серверным часам, UTC.
+
+    ProposalDecisionRequest:
+      type: object
+      required: [choice, comment]
+      additionalProperties: false
+      properties:
+        choice:
+          $ref: '#/components/schemas/ProposalDecisionChoice'
+        comment:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '\S'
+          description: |
+            Обязательное обоснование решения. Хранится и сравнивается без пробелов по краям;
+            пустой или состоящий из одних пробелов комментарий отклоняется.
 
     # ------------------------------------------------------------ schedules
 
