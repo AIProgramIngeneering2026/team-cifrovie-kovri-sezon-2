@@ -6,9 +6,12 @@ from sqlalchemy import (
     JSON,
     DateTime,
     Dialect,
+    Float,
+    ForeignKey,
     Index,
     Integer,
     String,
+    Text,
     TypeDecorator,
     UniqueConstraint,
     Uuid,
@@ -82,6 +85,39 @@ class JobRecord(Base):
     version: Mapped[int] = mapped_column(Integer)
 
     __mapper_args__ = {"version_id_col": version}  # pyright: ignore[reportUnannotatedClassAttribute]
+
+
+class ProposalRecord(Base):
+    """Проверенный ответ агента по одной завершённой попытке задания (proposal-contract.md, §5)."""
+
+    __tablename__ = "job_proposals"
+    __table_args__ = (
+        # Одно предложение на попытку: параллельный анализ получает существующее.
+        UniqueConstraint("job_id", "attempt", name="uq_job_proposals_job_attempt"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    job_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("jobs.id"))
+    attempt: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    confidence: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class DecisionRecord(Base):
+    """Решение оператора — отдельно от ответа агента; первичный ключ даёт одно решение на предложение."""
+
+    __tablename__ = "proposal_decisions"
+
+    proposal_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("job_proposals.id"), primary_key=True
+    )
+    choice: Mapped[str] = mapped_column(String(16))
+    comment: Mapped[str] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
 
 metadata = Base.metadata
