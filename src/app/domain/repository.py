@@ -5,6 +5,7 @@ from typing import Protocol, Self
 from uuid import UUID
 
 from app.domain.job import Job, JobStatus
+from app.domain.proposal import Decision, Proposal
 
 
 class DuplicateIdempotencyKey(Exception):
@@ -69,11 +70,38 @@ class JobRepository(Protocol):
         ...
 
 
+class DuplicateProposal(Exception):
+    """Для этой попытки задания предложение уже сохранено (уникальность job_id + attempt)."""
+
+
+class DuplicateDecision(Exception):
+    """Решение по предложению уже сохранено: одно решение на предложение."""
+
+
+class ProposalRepository(Protocol):
+    """Предложения агента и решения оператора; таблица заданий здесь не меняется."""
+
+    async def add(self, proposal: Proposal) -> None:
+        """Сохранить проверенное предложение; занятая попытка — DuplicateProposal."""
+        ...
+
+    async def get(self, proposal_id: UUID) -> Proposal | None: ...
+
+    async def get_for_attempt(self, job_id: UUID, attempt: int) -> Proposal | None: ...
+
+    async def add_decision(self, proposal_id: UUID, decision: Decision) -> None:
+        """Сохранить решение и статус предложения; решение уже есть — DuplicateDecision."""
+        ...
+
+
 class UnitOfWork(Protocol):
-    """Одна транзакция: всё, что записано через jobs, применяется при commit целиком или не применяется."""
+    """Одна транзакция: всё, что записано через jobs и proposals, применяется при commit целиком или не применяется."""
 
     @property
     def jobs(self) -> JobRepository: ...
+
+    @property
+    def proposals(self) -> ProposalRepository: ...
 
     async def __aenter__(self) -> Self: ...
 

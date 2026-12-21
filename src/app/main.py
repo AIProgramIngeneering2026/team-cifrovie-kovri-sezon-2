@@ -19,7 +19,7 @@ from app.api.errors import (
     register_error_handlers,
     unavailable_response,
 )
-from app.api.routes import router
+from app.api.routes import proposals_router, router
 from app.dispatcher import Dispatcher
 from app.domain.tool import HttpAdapter
 from app.infrastructure.db import create_engine
@@ -29,9 +29,11 @@ from app.logs import configure_logging
 from app.registry import Registry
 from app.repositories.sql import SqlUnitOfWork
 from app.services.jobs import JobService, WorkerTasks, recover_unfinished
+from app.services.proposals import AgentTool, ProposalService
 from app.settings import Settings
 from app.tools.asleep import AsleepTool
 from app.tools.fetch import FetchTool
+from app.tools.proposal_agent import MockProposalAgent
 
 logger = logging.getLogger(__name__)
 http_logger = logging.getLogger("app.http")
@@ -108,9 +110,12 @@ def create_app(
     *,
     registry: Registry | None = None,
     http: HttpAdapter | None = None,
+    agent: AgentTool | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     registry = registry or default_registry()
+    # Агент не в Registry: его нельзя запустить как задание, вызывает только ProposalService.
+    agent = agent or MockProposalAgent()
     correlation.install()
     configure_logging()
 
@@ -128,6 +133,9 @@ def create_app(
         queue = InProcessQueue(dispatcher.dispatch)
         app.state.queue = queue
         app.state.jobs = JobService(uow, registry, queue)
+        app.state.proposals = ProposalService(
+            uow, agent, settings.proposal_agent_timeout
+        )
         app.state.default_user_id = settings.default_user_id
 
         app.state.engine = engine
@@ -160,6 +168,7 @@ def create_app(
         return unavailable_response(request)
 
     app.include_router(router)
+    app.include_router(proposals_router)
     return app
 
 

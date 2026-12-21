@@ -11,12 +11,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.schemas import Error, ErrorBody
 from app.domain.job import InvalidTransition, JobActive
+from app.domain.proposal import (
+    ProposalAlreadyDecided,
+    TaskNotFinished,
+    UnsupportedOperation,
+)
 from app.services.jobs import (
     IdempotencyKeyMismatch,
     IdempotencyKeyUsed,
     JobNotFound,
     ServiceUnavailable,
 )
+from app.services.proposals import ProposalNotFound, ProposalRejected, UnknownProposal
 from app.services.validation import (
     FieldIssue,
     Location,
@@ -137,6 +143,48 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ServiceUnavailable)
     async def _unavailable(request: Request, exc: ServiceUnavailable) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
         return unavailable_response(request)
+
+    @app.exception_handler(TaskNotFinished)
+    async def _not_finished(request: Request, exc: TaskNotFinished) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        details: dict[str, JsonValue] = {
+            "task_id": str(exc.job_id),
+            "status": exc.status.value,
+        }
+        return error_response(request, 409, exc.code, str(exc), details)
+
+    @app.exception_handler(UnsupportedOperation)
+    async def _unsupported(request: Request, exc: UnsupportedOperation) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        details: dict[str, JsonValue] = {"task_id": str(exc.job_id), "type": exc.type}
+        return error_response(request, 422, exc.code, str(exc), details)
+
+    @app.exception_handler(ProposalNotFound)
+    async def _no_proposal(request: Request, exc: ProposalNotFound) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        details: dict[str, JsonValue] = {
+            "task_id": str(exc.job_id),
+            "attempt": exc.attempt,
+        }
+        return error_response(request, 404, exc.code, str(exc), details)
+
+    @app.exception_handler(UnknownProposal)
+    async def _unknown_proposal(request: Request, exc: UnknownProposal) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        return error_response(
+            request, 404, exc.code, str(exc), {"proposal_id": str(exc.proposal_id)}
+        )
+
+    @app.exception_handler(ProposalRejected)
+    async def _rejected(request: Request, exc: ProposalRejected) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        status = 504 if exc.code == "proposal_timeout" else 502
+        details: dict[str, JsonValue] = {
+            "task_id": str(exc.job_id),
+            "attempt": exc.attempt,
+        }
+        return error_response(request, status, exc.code, str(exc), details)
+
+    @app.exception_handler(ProposalAlreadyDecided)
+    async def _decided(request: Request, exc: ProposalAlreadyDecided) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        return error_response(
+            request, 409, exc.code, str(exc), {"proposal_id": str(exc.proposal_id)}
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(request: Request, exc: StarletteHTTPException) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]

@@ -9,13 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.domain.job import Job, JobStatus
+from app.domain.proposal import Decision, DecisionChoice, Proposal, ProposalAction
 from app.domain.repository import (
     ConcurrentUpdate,
+    DuplicateDecision,
     DuplicateIdempotencyKey,
+    DuplicateProposal,
     JobPage,
     StoredJob,
 )
-from app.infrastructure.db import JobRecord
+from app.infrastructure.db import DecisionRecord, JobRecord, ProposalRecord
 
 
 def _to_job(record: JobRecord) -> Job:
@@ -145,6 +148,85 @@ class SqlJobRepository:
         return [_to_job(r) for r in records]
 
 
+def _to_proposal(record: ProposalRecord, decision: DecisionRecord | None) -> Proposal:
+    return Proposal(
+        id=record.id,
+        job_id=record.job_id,
+        attempt=record.attempt,
+        action=ProposalAction(record.action),
+        reason=record.reason,
+        evidence=record.evidence,  # pyright: ignore[reportArgumentType]
+        confidence=record.confidence,
+        created_at=record.created_at,
+        decision=None
+        if decision is None
+        else Decision(
+            choice=DecisionChoice(decision.choice),
+            comment=decision.comment,
+            decided_at=decision.decided_at,
+        ),
+    )
+
+
+class SqlProposalRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session: AsyncSession = session
+
+    async def add(self, proposal: Proposal) -> None:
+        record = ProposalRecord(
+            id=proposal.id,
+            job_id=proposal.job_id,
+            attempt=proposal.attempt,
+            action=proposal.action.value,
+            reason=proposal.reason,
+            evidence=proposal.evidence,
+            confidence=proposal.confidence,
+            status=proposal.status.value,
+            created_at=proposal.created_at,
+        )
+        try:
+            async with self._session.begin_nested():
+                self._session.add(record)
+        except IntegrityError as exc:
+            raise DuplicateProposal(proposal.job_id, proposal.attempt) from exc
+
+    async def get(self, proposal_id: UUID) -> Proposal | None:
+        record = await self._session.get(ProposalRecord, proposal_id)
+        return None if record is None else await self._load(record)
+
+    async def get_for_attempt(self, job_id: UUID, attempt: int) -> Proposal | None:
+        record = await self._session.scalar(
+            select(ProposalRecord).where(
+                ProposalRecord.job_id == job_id, ProposalRecord.attempt == attempt
+            )
+        )
+        return None if record is None else await self._load(record)
+
+    async def add_decision(self, proposal_id: UUID, decision: Decision) -> None:
+        try:
+            async with self._session.begin_nested():
+                self._session.add(
+                    DecisionRecord(
+                        proposal_id=proposal_id,
+                        choice=decision.choice.value,
+                        comment=decision.comment,
+                        decided_at=decision.decided_at,
+                    )
+                )
+        except IntegrityError as exc:
+            raise DuplicateDecision(proposal_id) from exc
+        record = await self._session.get(ProposalRecord, proposal_id)
+        assert record is not None
+        record.status = (
+            "accepted" if decision.choice is DecisionChoice.ACCEPT else "rejected"
+        )
+        await self._session.flush()
+
+    async def _load(self, record: ProposalRecord) -> Proposal:
+        decision = await self._session.get(DecisionRecord, record.id)
+        return _to_proposal(record, decision)
+
+
 class SqlUnitOfWork:
     """Одна транзакция БД: commit применяет все изменения, выход без commit — откатывает."""
 
@@ -152,15 +234,22 @@ class SqlUnitOfWork:
         self._engine: AsyncEngine = engine
         self._session: AsyncSession | None = None
         self._jobs: SqlJobRepository | None = None
+        self._proposals: SqlProposalRepository | None = None
 
     @property
     def jobs(self) -> SqlJobRepository:
         assert self._jobs is not None, "репозиторий доступен внутри async with"
         return self._jobs
 
+    @property
+    def proposals(self) -> SqlProposalRepository:
+        assert self._proposals is not None, "репозиторий доступен внутри async with"
+        return self._proposals
+
     async def __aenter__(self) -> Self:
         self._session = AsyncSession(self._engine, expire_on_commit=False)
         self._jobs = SqlJobRepository(self._session)
+        self._proposals = SqlProposalRepository(self._session)
         return self
 
     async def __aexit__(

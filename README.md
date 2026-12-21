@@ -207,3 +207,57 @@ curl -s -X POST http://127.0.0.1:8000/api/tasks/<id>/cancel
 
 Новая миграция после изменения моделей в `src/app/infrastructure/db.py`:
 `uv run alembic revision --autogenerate -m "что изменилось"`.
+
+## Агент предлагает, оператор решает (практика 8)
+
+После завершения задания `fetch` дежурный может запросить совет агента о следующем шаге, принять или
+отклонить его с комментарием; следующая смена видит и совет, и решение. Агент — локальный
+mock-агент (`src/app/tools/proposal_agent.py`, контракт Tool), без LLM, сети, платных API и личных
+ключей. План — [docs/agent-proposal-plan.md](docs/agent-proposal-plan.md), контракт —
+[docs/proposal-contract.md](docs/proposal-contract.md), события журнала — [docs/logging.md](docs/logging.md).
+
+Принятие совета только фиксирует согласие: сервис не выполняет предложенное действие, не перезапускает
+задание и не меняет его статус, результат и ошибку.
+
+**Тесты из чистого клона** (Docker не нужен):
+
+```bash
+git clone https://github.com/AIProgramIngeneering2026/team-cifrovie-kovri-sezon-2.git
+cd team-cifrovie-kovri-sezon-2
+uv sync
+uv run pytest                                          # все тесты, в том числе практики 8
+uv run pytest --no-cov -k "test_8_"                    # только сценарии практики 8
+uv run pytest --no-cov -k test_8_6 -s | grep '"proposal\.'  # журнал: отказ проверки, анализ, решение
+```
+
+**Демонстрация с mock-агентом** на SQLite, без Docker и без сети: адрес `127.0.0.1:9` никто не
+слушает, поэтому `fetch` завершается с `network_error` в результате.
+
+```bash
+export DATABASE_URL=sqlite+aiosqlite:///./demo.db
+uv run alembic upgrade head
+uv run uvicorn app.main:app --app-dir src --port 8000   # в отдельном терминале
+
+# 1. завершённое задание fetch с ошибкой адреса
+curl -s -X POST http://127.0.0.1:8000/api/tasks -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-p8' -d '{"name": "demo", "type": "fetch", "params": {"urls": ["http://127.0.0.1:9/status"]}}'
+curl -s http://127.0.0.1:8000/api/tasks/<task_id>                 # status: finished, ok: false
+
+# 2. анализ: 201 и предложение pending_decision; повтор — 200 и то же предложение
+curl -s -X POST http://127.0.0.1:8000/api/tasks/<task_id>/proposal -H 'X-Request-ID: demo-analysis'
+
+# 3. решение оператора; повтор того же — 200 с прежним временем, другой выбор — 409
+curl -s -X POST http://127.0.0.1:8000/api/proposals/<proposal_id>/decision -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: demo-decision' -d '{"choice": "accept", "comment": "Проверю, поднят ли сервис"}'
+
+# 4. после перезапуска uvicorn — совет и решение по ID задания
+curl -s http://127.0.0.1:8000/api/tasks/<task_id>/proposal
+```
+
+В журнале приложения видны `proposal.created` с `request_id=demo-analysis` и `proposal.decided` с
+`request_id=demo-decision` — с общими `job_id` и `proposal_id`. Время ожидания агента —
+`PROPOSAL_AGENT_TIMEOUT` (секунды, по умолчанию 5); по истечении — `504 proposal_timeout`.
+
+Миграция `0002` добавляет только таблицы `job_proposals` и `proposal_decisions`; откат —
+`uv run alembic downgrade 0001`, таблица `jobs` не меняется. Проверка на базе прежней версии с
+завершённым заданием — `src/tests/api/test_proposal_migration.py`.

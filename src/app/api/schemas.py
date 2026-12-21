@@ -1,10 +1,17 @@
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from app.domain.job import Job, JobStatus
+from app.domain.proposal import (
+    MAX_TEXT,
+    DecisionChoice,
+    Proposal,
+    ProposalAction,
+    ProposalStatus,
+)
 from app.domain.repository import JobPage
 
 
@@ -63,6 +70,66 @@ class TaskPage(BaseModel):
             limit=limit,
             offset=offset,
         )
+
+
+class ProposalDecision(BaseModel):
+    choice: DecisionChoice
+    comment: str
+    decided_at: datetime
+
+
+class ProposalOut(BaseModel):
+    """Схема Proposal в openapi.yaml: совет агента и, отдельно, решение оператора."""
+
+    id: UUID
+    task_id: UUID
+    attempt: int
+    status: ProposalStatus
+    action: ProposalAction
+    reason: str
+    evidence: list[dict[str, JsonValue]]
+    confidence: float
+    created_at: datetime
+    decision: ProposalDecision | None
+
+    @classmethod
+    def from_proposal(cls, proposal: Proposal) -> ProposalOut:
+        decision = proposal.decision
+        return cls(
+            id=proposal.id,
+            task_id=proposal.job_id,
+            attempt=proposal.attempt,
+            status=proposal.status,
+            action=proposal.action,
+            reason=proposal.reason,
+            evidence=proposal.evidence,
+            confidence=proposal.confidence,
+            created_at=proposal.created_at,
+            decision=None
+            if decision is None
+            else ProposalDecision(
+                choice=decision.choice,
+                comment=decision.comment,
+                decided_at=decision.decided_at,
+            ),
+        )
+
+
+class ProposalDecisionRequest(BaseModel):
+    """Тело POST /api/proposals/{proposal_id}/decision; время решения ставит сервер."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+    choice: DecisionChoice
+    comment: str = Field(min_length=1, max_length=MAX_TEXT)
+
+    @field_validator("comment")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("комментарий оператора не должен быть пустым")
+        return stripped
 
 
 class FieldError(BaseModel):

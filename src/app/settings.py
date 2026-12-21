@@ -16,10 +16,16 @@ def _max_attempts() -> int:
     return int(os.environ.get("JOB_MAX_ATTEMPTS", "3"))
 
 
+def _proposal_agent_timeout() -> float:
+    return float(os.environ.get("PROPOSAL_AGENT_TIMEOUT", "5"))
+
+
 @dataclass(frozen=True)
 class Settings:
-    """Настройки из переменных окружения: DATABASE_URL, JOB_MAX_ATTEMPTS."""
+    """Настройки из переменных окружения: DATABASE_URL, JOB_MAX_ATTEMPTS, PROPOSAL_AGENT_TIMEOUT."""
 
     database_url: str = field(default_factory=_database_url)
     max_attempts: int = field(default_factory=_max_attempts)
+    # Сколько секунд ждать ответа агента, прежде чем вернуть 504 proposal_timeout.
+    proposal_agent_timeout: float = field(default_factory=_proposal_agent_timeout)
     default_user_id: UUID = DEFAULT_USER_ID

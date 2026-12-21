@@ -6,9 +6,12 @@ from typing import Self
 from uuid import UUID
 
 from app.domain.job import Job, JobStatus
+from app.domain.proposal import Decision, Proposal
 from app.domain.repository import (
     ConcurrentUpdate,
+    DuplicateDecision,
     DuplicateIdempotencyKey,
+    DuplicateProposal,
     JobPage,
     StoredJob,
 )
@@ -26,6 +29,8 @@ class InMemoryStore:
     """Данные «базы» для модульных тестов; живут, пока жив объект."""
 
     rows: dict[UUID, _Row] = field(default_factory=dict)
+    proposals: dict[UUID, Proposal] = field(default_factory=dict)
+    decisions: dict[UUID, Decision] = field(default_factory=dict)
 
 
 class InMemoryJobRepository:
@@ -117,9 +122,65 @@ class InMemoryJobRepository:
         self._removed.clear()
 
 
+class InMemoryProposalRepository:
+    """Уникальность попытки и решения проверяется и при записи, и при commit — как ограничения БД."""
+
+    def __init__(self, store: InMemoryStore) -> None:
+        self._store: InMemoryStore = store
+        self._pending: dict[UUID, Proposal] = {}
+        self._decisions: dict[UUID, Decision] = {}
+
+    def _taken(self, proposal: Proposal, among: list[Proposal]) -> bool:
+        return any(
+            p.job_id == proposal.job_id and p.attempt == proposal.attempt for p in among
+        )
+
+    async def add(self, proposal: Proposal) -> None:
+        if self._taken(
+            proposal, [*self._store.proposals.values(), *self._pending.values()]
+        ):
+            raise DuplicateProposal(proposal.job_id, proposal.attempt)
+        self._pending[proposal.id] = copy.deepcopy(proposal)
+
+    async def get(self, proposal_id: UUID) -> Proposal | None:
+        proposal = self._store.proposals.get(proposal_id)
+        return None if proposal is None else self._read(proposal)
+
+    async def get_for_attempt(self, job_id: UUID, attempt: int) -> Proposal | None:
+        for proposal in self._store.proposals.values():
+            if proposal.job_id == job_id and proposal.attempt == attempt:
+                return self._read(proposal)
+        return None
+
+    async def add_decision(self, proposal_id: UUID, decision: Decision) -> None:
+        if proposal_id in self._store.decisions or proposal_id in self._decisions:
+            raise DuplicateDecision(proposal_id)
+        self._decisions[proposal_id] = decision
+
+    def _read(self, proposal: Proposal) -> Proposal:
+        result = copy.deepcopy(proposal)
+        result.decision = self._store.decisions.get(proposal.id)
+        return result
+
+    def apply(self) -> None:
+        stored = list(self._store.proposals.values())
+        if any(self._taken(p, stored) for p in self._pending.values()):
+            raise DuplicateProposal()
+        if any(pid in self._store.decisions for pid in self._decisions):
+            raise DuplicateDecision()
+        self._store.proposals.update(self._pending)
+        self._store.decisions.update(self._decisions)
+        self.rollback()
+
+    def rollback(self) -> None:
+        self._pending.clear()
+        self._decisions.clear()
+
+
 class InMemoryUnitOfWork:
     def __init__(self, store: InMemoryStore) -> None:
         self.jobs: InMemoryJobRepository = InMemoryJobRepository(store)
+        self.proposals: InMemoryProposalRepository = InMemoryProposalRepository(store)
 
     async def __aenter__(self) -> Self:
         return self
@@ -131,6 +192,8 @@ class InMemoryUnitOfWork:
         tb: TracebackType | None,
     ) -> None:
         self.jobs.rollback()
+        self.proposals.rollback()
 
     async def commit(self) -> None:
+        self.proposals.apply()
         self.jobs.apply()

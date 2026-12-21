@@ -5,16 +5,28 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.schemas import Task, TaskCreate, TaskPage
+from app.api.schemas import (
+    ProposalDecisionRequest,
+    ProposalOut,
+    Task,
+    TaskCreate,
+    TaskPage,
+)
 from app.correlation import bind_job
 from app.domain.job import JobStatus
 from app.services.jobs import JobService
+from app.services.proposals import ProposalService
 
 router = APIRouter(prefix="/api/tasks")
+proposals_router = APIRouter(prefix="/api/proposals")
 
 
 def get_service(request: Request) -> JobService:
     return cast(JobService, request.app.state.jobs)
+
+
+def get_proposals(request: Request) -> ProposalService:
+    return cast(ProposalService, request.app.state.proposals)
 
 
 def current_user(request: Request) -> UUID:
@@ -23,6 +35,7 @@ def current_user(request: Request) -> UUID:
 
 
 Service = Annotated[JobService, Depends(get_service)]
+Proposals = Annotated[ProposalService, Depends(get_proposals)]
 User = Annotated[UUID, Depends(current_user)]
 
 
@@ -122,3 +135,33 @@ async def cancel_task(task_id: UUID, service: Service, user: User) -> Task:
 async def retry_task(task_id: UUID, service: Service, user: User) -> Task:
     bind_job(task_id)
     return Task.from_job(await service.retry(user, task_id))
+
+
+@router.post("/{task_id}/proposal", operation_id="requestTaskProposal")
+async def request_task_proposal(
+    task_id: UUID, service: Proposals, user: User
+) -> JSONResponse:
+    bind_job(task_id)
+    analysis = await service.request(user, task_id)
+    body = ProposalOut.from_proposal(analysis.proposal).model_dump(mode="json")
+    return JSONResponse(body, status_code=201 if analysis.created else 200)
+
+
+@router.get("/{task_id}/proposal", operation_id="getTaskProposal")
+async def get_task_proposal(
+    task_id: UUID,
+    service: Proposals,
+    user: User,
+    attempt: Annotated[int | None, Query(ge=1)] = None,
+) -> ProposalOut:
+    bind_job(task_id)
+    return ProposalOut.from_proposal(await service.get(user, task_id, attempt))
+
+
+@proposals_router.post("/{proposal_id}/decision", operation_id="decideProposal")
+async def decide_proposal(
+    proposal_id: UUID, body: ProposalDecisionRequest, service: Proposals, user: User
+) -> ProposalOut:
+    proposal = await service.decide(user, proposal_id, body.choice, body.comment)
+    bind_job(proposal.job_id)
+    return ProposalOut.from_proposal(proposal)
